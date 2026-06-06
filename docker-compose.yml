@@ -1,0 +1,33 @@
+# Brings up both MCP servers the agent talks to, so they are symmetric and
+# managed the same way:
+#   * belvo-mcp  — the provided data MCP (image from Docker Hub)      :8000
+#   * chart-mcp  — our Prefab chart MCP, built from this repo          :8001
+#
+# Usage:
+#   docker compose up -d            # start both MCP servers
+#   docker compose ps               # check health
+#   docker compose down             # stop them
+#
+# The Streamlit app runs on the host and connects to localhost:8000 / :8001
+# (start the chart server here first; the app no longer spawns it).
+
+services:
+  belvo-mcp:
+    image: gniparcs/intelligence-se-hiring-ofda-mcp:latest
+    container_name: ofda-mcp
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  chart-mcp:
+    build:
+      context: .
+      dockerfile: chart_mcp/Dockerfile
+    image: belvo-chart-mcp:latest
+    container_name: chart-mcp
+    ports:
+      - "8001:8001"
+    environment:
+      # Bind all interfaces inside the container (also set in the Dockerfile).
+      BELVO_CHART_MCP_HOST: "0.0.0.0"
+    restart: unless-stopped

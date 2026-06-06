@@ -1,0 +1,64 @@
+# Eval cases for the Belvo finance agent.
+#
+# Each case maps a natural-language question to a deterministic ground-truth
+# computation run DIRECTLY against the live dataset (see ground_truth.py). The
+# `fn` + `params` name the ground-truth function and its arguments; the harness
+# resolves the TRUE primary figure from that function, runs the agent on the
+# question, and compares the agent's primary figure within `tolerance` (absolute,
+# in BRL unless noted).
+#
+# All time-relative windows are anchored to a fixed "today" = the latest
+# transaction value_date in the dataset (see ground_truth.ANCHOR_TODAY), so the
+# windows are deterministic regardless of the wall clock. The agent is given the
+# same anchor via Deps.today, so both sides agree on "today".
+
+cases:
+  - id: current_balance
+    question: >-
+      What is my current total balance across all my accounts right now?
+    fn: current_net_balance
+    params: {}
+    tolerance: 0.01
+
+  - id: food_last_30_days
+    question: >-
+      How much did I spend on food in the last 30 days?
+    fn: spend_on_category_window
+    params:
+      category: "Food & Groceries"
+      last_n_days: 30
+    tolerance: 0.01
+
+  - id: salary_this_month
+    question: >-
+      Did my salary come in this month, and if so how much was it?
+    fn: income_this_month
+    params:
+      category: "Income"
+    tolerance: 0.01
+
+  - id: large_tx_last_90_days
+    question: >-
+      What is the single largest transaction over R$500 in the last 90 days?
+    fn: largest_transaction_over
+    params:
+      amount: 500.0
+      last_n_days: 90
+    tolerance: 0.01
+
+  - id: biggest_recurring_expense
+    question: >-
+      What is my biggest recurring expense by average amount?
+    fn: biggest_recurring_avg
+    params: {}
+    tolerance: 0.01
+
+  - id: recurring_subscriptions
+    question: >-
+      How many distinct recurring expenses do I have, counting any merchant or
+      bill that charges me across at least three distinct months (subscriptions,
+      utilities, rent, transfers, etc.)?
+    fn: recurring_count
+    params: {}
+    # Count, not BRL: agent must report the number of recurring groups.
+    tolerance: 0.5

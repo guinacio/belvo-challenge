@@ -1,0 +1,16 @@
+# Keep the build context small and the image clean.
+.git
+.venv
+skills_user/
+app/
+eval/
+tests/
+docs/
+*.pyc
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.env
+*.md
+!README.md
