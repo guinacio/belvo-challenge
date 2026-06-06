@@ -7,35 +7,23 @@ plumbing leaks in.
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import streamlit as st
 
 if TYPE_CHECKING:
-    from finance_agent.models import AnswerResult, ChartSpec, Figure
+    from finance_agent.models import (
+        AlertSpec,
+        AnswerResult,
+        CardSpec,
+        ChartSpec,
+        DashboardSpec,
+        ProgressSpec,
+        TableSpec,
+        TextSpec,
+    )
     from finance_agent.observability import ToolCallRecord
-
-
-def format_brl(value: float, currency: str = "BRL") -> str:
-    """Format a number as a currency string (BRL gets the ``R$`` symbol).
-
-    Uses a thousands separator and two decimals; non-BRL currencies are prefixed
-    with their ISO code.
-    """
-    formatted = f"{value:,.2f}"
-    if currency.upper() == "BRL":
-        return f"R$ {formatted}"
-    return f"{currency} {formatted}"
-
-
-def render_figures(figures: list[Figure]) -> None:
-    """Render answer figures as a row of ``st.metric`` cards (BRL-formatted)."""
-    if not figures:
-        return
-    columns = st.columns(min(len(figures), 3))
-    for index, figure in enumerate(figures):
-        with columns[index % len(columns)]:
-            st.metric(label=figure.label, value=format_brl(figure.value, figure.currency))
 
 
 def render_chart(spec: ChartSpec) -> None:
@@ -55,15 +43,174 @@ def render_chart(spec: ChartSpec) -> None:
     if isinstance(rendered, str):
         st.iframe(rendered, height=420)
     else:
-        st.altair_chart(rendered, use_container_width=True)
+        st.altair_chart(rendered, width='stretch')
+
+
+def render_cards(cards: list[CardSpec]) -> None:
+    """Render KPI ``cards`` via Prefab (``st.iframe``) or native ``st.metric`` fallback."""
+    from chart_mcp.render import render_cards_spec
+
+    try:
+        html = render_cards_spec(cards)
+    except Exception as exc:  # noqa: BLE001 - show, don't hide a render failure
+        st.warning(f"Could not render cards: {exc}")
+        return
+
+    if html is not None:
+        st.iframe(html, height=190)
+        return
+
+    columns = st.columns(min(len(cards), 3))
+    for index, card in enumerate(cards):
+        with columns[index % len(columns)]:
+            st.metric(label=card.label, value=card.value, delta=card.delta)
+
+
+def render_dashboard(dashboard: DashboardSpec) -> None:
+    """Render a composed ``dashboard`` via Prefab (``st.iframe``) or a native fallback.
+
+    The native fallback lays out card elements as ``st.metric`` and chart elements as
+    ``st.altair_chart`` across ``dashboard.columns`` columns.
+    """
+    from chart_mcp.render import render_dashboard_spec, to_altair
+
+    try:
+        html = render_dashboard_spec(dashboard)
+    except Exception as exc:  # noqa: BLE001 - show, don't hide a render failure
+        st.warning(f"Could not render dashboard: {exc}")
+        return
+
+    if html is not None:
+        rows = math.ceil(len(dashboard.elements) / max(dashboard.columns, 1))
+        height = min(max(rows, 1) * 340, 900)
+        st.iframe(html, height=height)
+        return
+
+    if dashboard.title:
+        st.subheader(dashboard.title)
+    columns = st.columns(max(dashboard.columns, 1))
+    for index, element in enumerate(dashboard.elements):
+        with columns[index % len(columns)]:
+            if element.card is not None:
+                st.metric(
+                    label=element.card.label,
+                    value=element.card.value,
+                    delta=element.card.delta,
+                )
+            elif element.chart is not None:
+                st.altair_chart(to_altair(element.chart), width='stretch')
+            elif element.table is not None:
+                _render_table_native(element.table)
+            elif element.text is not None:
+                _render_text_native(element.text)
+            elif element.progress is not None:
+                _render_progress_native(element.progress)
+            elif element.alert is not None:
+                _render_alert_native(element.alert)
+            elif element.separator:
+                st.divider()
+
+
+def _render_table_native(table: TableSpec) -> None:
+    """Render a ``TableSpec`` natively, flattening rich cells to readable text."""
+    kinds = {col.key: col.cell for col in table.columns}
+    flat_rows: list[dict[str, str]] = []
+    for row in table.rows:
+        flat: dict[str, str] = {}
+        for key, value in row.items():
+            kind = kinds.get(key, "text")
+            if kind == "badge" and isinstance(value, dict):
+                flat[key] = str(value.get("label", ""))
+            elif kind == "progress" and isinstance(value, dict):
+                try:
+                    flat[key] = f"{float(value['value']):.0f}%"
+                except (KeyError, TypeError, ValueError):
+                    flat[key] = str(value)
+            elif kind == "sparkline" and isinstance(value, dict):
+                points = value.get("data") or []
+                flat[key] = " ".join(str(point) for point in points)
+            else:
+                flat[key] = str(value)
+        flat_rows.append(flat)
+    headers = {col.key: col.header for col in table.columns}
+    if table.title:
+        st.caption(table.title)
+    st.dataframe(
+        [{headers.get(k, k): v for k, v in row.items()} for row in flat_rows],
+        width='stretch',
+        hide_index=True,
+    )
+
+
+def _render_text_native(text: TextSpec) -> None:
+    """Render a ``TextSpec`` natively via ``st.subheader`` / ``st.markdown``."""
+    if text.variant in {"h1", "h2", "h3", "subtitle"}:
+        st.subheader(text.text)
+    elif text.variant == "muted":
+        st.caption(text.text)
+    else:
+        body = f"**{text.text}**" if text.bold else text.text
+        st.markdown(body)
+
+
+def _render_alert_native(alert: AlertSpec) -> None:
+    """Render an ``AlertSpec`` natively, mapping variant to the matching ``st`` callout."""
+    body = f"**{alert.title}**"
+    if alert.description:
+        body += f"\n\n{alert.description}"
+    if alert.variant == "destructive":
+        st.error(body)
+    elif alert.variant == "warning":
+        st.warning(body)
+    elif alert.variant == "success":
+        st.success(body)
+    else:
+        st.info(body)
+
+
+def _render_progress_native(progress: ProgressSpec) -> None:
+    """Render a ``ProgressSpec`` natively via ``st.progress`` with an optional caption."""
+    if progress.label:
+        st.caption(progress.label)
+    value = max(0, min(100, int(round(progress.value))))
+    st.progress(value)
+
+
+def render_table(table: TableSpec) -> None:
+    """Render a standalone ``table`` via Prefab (``st.iframe``) or a native fallback."""
+    from chart_mcp.render import render_table_spec
+
+    try:
+        html = render_table_spec(table)
+    except Exception as exc:  # noqa: BLE001 - show, don't hide a render failure
+        st.warning(f"Could not render table: {exc}")
+        return
+
+    if html is not None:
+        height = min(max(len(table.rows), 1) * 44 + 130, 760)
+        st.iframe(html, height=height)
+        return
+    _render_table_native(table)
 
 
 def render_answer(result: AnswerResult, *, show_text: bool = True) -> None:
-    """Render a full :class:`AnswerResult`: text, figures, chart, caveats, ids."""
+    """Render a full :class:`AnswerResult`: text, cards, table, dashboard, chart, caveats, ids.
+
+    ``figures`` is intentionally NOT rendered here -- it is the machine-readable
+    numeric record (consumed by the eval); displayed KPIs use ``cards`` (Prefab
+    metric cards), which the model formats correctly per value type.
+    """
     if show_text and result.answer_text:
         st.markdown(result.answer_text)
 
-    render_figures(result.figures)
+    if result.cards:
+        render_cards(result.cards)
+
+    if result.table is not None:
+        render_table(result.table)
+
+    if result.dashboard is not None:
+        render_dashboard(result.dashboard)
 
     if result.chart is not None:
         render_chart(result.chart)
@@ -100,4 +247,4 @@ def render_trace(records: list[ToolCallRecord], usage: dict[str, int]) -> None:
         }
         for record in records
     ]
-    st.dataframe(rows, use_container_width=True, hide_index=True)
+    st.dataframe(rows, width='stretch', hide_index=True)

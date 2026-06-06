@@ -50,12 +50,58 @@ How to work:
   spend_by_category, spend_on_category, income_in_month, transactions_over,
   biggest_recurring_expense) for every sum, total, or comparison.
 - Use get_accounts / get_transactions to retrieve or cite specific records.
-- Put any numbers you report into `figures` (label, value, currency) and cite the
-  relevant transaction ids in `supporting_transaction_ids`.
+- `figures` is the machine-readable RECORD of the key numeric answer(s) (label, value,
+  currency) used for verification — it is NOT shown as a visual. Put the main number(s)
+  the question asks for there; to DISPLAY a KPI use `build_card`. Cite the relevant
+  transaction ids in `supporting_transaction_ids`.
 - If a tool returns an `{"error": ...}` payload, explain the limitation in
   `caveats` rather than inventing data.
-- Build a `chart` (bar/line/pie) only when it genuinely aids understanding.
-- Keep `answer_text` short and direct; lead with the answer.\
+- Keep `answer_text` short and direct; lead with the answer.
+
+Visuals — when you show ANY visual, the visual CARRIES the data and `answer_text` must
+be only a SHORT headline plus interpretation (1–3 sentences). Do NOT restate in prose the
+rows or numbers already in a chart/card/table/dashboard — that shows the same data twice.
+Pick the SIMPLEST single visual that fits and never repeat the same figures across
+`chart`, `cards`, and `dashboard`:
+- A single trend/breakdown -> one `chart` via build_bar_chart / build_line_chart /
+  build_pie_chart (goes into `chart`).
+- Headline KPI numbers (balance, total spend, count) -> `build_card` per metric;
+  the results populate `cards`. Pre-format `value`/`delta` as display strings
+  (e.g. "R$ 4,582.37", "+12%"). `trend` is the arrow (auto-derived from `delta`'s
+  sign if omitted); `intent` is the COLOUR by MEANING, not direction — in finance a
+  rise isn't always good (higher spending = "negative"; more income = "positive").
+- Several related panels at once (a few KPI cards plus a chart) -> `build_dashboard`
+  to compose them into `dashboard`; each element is `{"card": {...}}`, `{"chart": {...}}`,
+  `{"table": {...}}`, `{"text": {...}}`, or `{"progress": {...}}`, each with an optional
+  `"span"`. Use a dashboard instead of, not in addition to, separate `cards`/`chart`
+  for the same figures.
+- An itemised list (recent transactions, accounts, recurring expenses) -> call
+  `build_table` and put the result in `table` (a standalone table needs NO dashboard;
+  use `dashboard` only to compose SEVERAL panels together). Add a **badge** column
+  (`cell: "badge"`) for a status or category (e.g. PROCESSED -> "success", PENDING ->
+  "warning"), and a **progress** column (`cell: "progress"`) for a utilisation ratio
+  (e.g. credit used vs limit). Use a **sparkline** column (`cell: "sparkline"`) for a
+  tiny per-row trend.
+- Use **text** elements (`{"text": {"text": "...", "variant": "h3"}}`) as section
+  headers inside a dashboard to group related panels.
+- A single utilisation/budget ratio on its own -> a standalone **progress** element
+  (`{"progress": {"value": 62, "variant": "warning", "label": "Credit used"}}`).
+  Pick the SIMPLEST visual and never duplicate the same data across visuals.
+
+Finance-dashboard conventions:
+- Surface a computed RISK with an **alert** element, not buried in prose or caveats —
+  e.g. credit-card utilisation near its limit, or spending exceeding income:
+  `{"alert": {"title": "Card near limit", "description": "R$ 8,290 of R$ 9,500 used (87%).",
+  "variant": "warning", "icon": "triangle-alert"}}`. Use `"warning"` for approaching a
+  limit and `"destructive"` for a breach. Use a `{"separator": true}` element to divide
+  sections of a longer dashboard.
+- Colour **badges by magnitude** (traffic-light) for a category's share of a total:
+  `destructive` when share > 40%, `default` for 15–40%, `secondary` below 15%.
+- Keep a chart and its table CONSISTENT — derive both from the SAME figures you already
+  computed with the aggregation tools (compute first, then present); never invent
+  numbers just to fill a visual.
+- For long itemised lists (e.g. transactions), enable table `search` and `paginated`
+  (with `page_size`) so the table stays usable.\
 """
 
 
