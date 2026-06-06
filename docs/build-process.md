@@ -23,7 +23,7 @@ This did not start from "build me an app." It started from a clear framing:
   dimensions to optimize for: *agent design* (sensible tool boundaries, agent-vs-workflow,
   structured outputs, state), *production sensibility* (validation, error paths, observability,
   configurable models, no foot-guns), and *eval/verification*.
-- **Ambitions, stated as ambitions.** A Prefab-based "graph" capability, an uploadable **Skills**
+- **Ambitions, stated as ambitions.** A Prefab-based chart capability, an uploadable **Skills**
   manager, and a **skill-builder** skill that the agent could offer when an analysis was worth
   crystallizing.
 
@@ -69,7 +69,7 @@ Grounding first meant the generated code used the *real* current APIs, not plaus
 
 ## 4. Orchestration: a deterministic multi-agent workflow
 
-When the human said **"act more as an orchestrator"** and explicitly opted into a dynamic workflow,
+When the human said **"act an orchestrator"** and explicitly opted into a dynamic workflow,
 the build was run as a **4-phase Workflow** rather than one long linear pass.
 
 > **This is brand-new tooling — days old at build time.** Dynamic Workflows in Claude Code were
