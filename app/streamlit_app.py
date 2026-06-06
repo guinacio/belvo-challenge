@@ -2,9 +2,9 @@
 
 A single-page app navigated by sidebar selection with three views:
 
-* **Chat** -- converse with the agent; answers stream token-by-token, then render
-  figures (BRL metrics), an optional chart, caveats, and supporting transaction
-  ids. Conversation is threaded across turns via the pydantic-ai message history.
+* **Chat** -- converse with the agent; the answer text streams, then any cards,
+  dashboard, chart, caveats, and supporting transaction ids render below it.
+  Conversation is threaded across turns via the pydantic-ai message history.
 * **Trace** -- per-turn tool-call records (tool, args, latency, rows, ok/error)
   and token usage.
 * **Skills** -- list/view/upload/delete skills via the shared ``SkillStore``.
@@ -22,7 +22,6 @@ Run::
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +31,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 import streamlit as st  # noqa: E402
-from app._agent_turn import TurnResult, run_turn  # noqa: E402
+from app._agent_turn import TurnResult, stream_turn  # noqa: E402
 from app._render import render_answer, render_trace  # noqa: E402
 from app._runtime import (  # noqa: E402
     build_settings,
@@ -46,8 +45,6 @@ from app._skills_ui import render_skills_tab  # noqa: E402
 from finance_agent.config import get_settings  # noqa: E402
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     from pydantic_ai import Agent
 
     from finance_agent.config import Settings
@@ -142,7 +139,7 @@ def _render_sidebar(settings: Settings) -> dict[str, Any]:
     st.sidebar.button(
         "New conversation",
         on_click=_new_conversation,
-        use_container_width=True,
+        width='stretch',
         icon=":material/refresh:",
     )
 
@@ -212,8 +209,10 @@ def _render_chat(agent: Agent[Any, Any], settings: Settings, config: dict[str, A
         turn = _execute_turn(agent, settings, prompt, store, config)
         if turn is None:
             return
-        # answer_text was already streamed/shown in _execute_turn; render only the
-        # structured extras (figures, chart, caveats, supporting ids) below it.
+        # The status panel streamed the process and the answer text streamed into
+        # its own placeholder; render only the structured extras (figures, cards,
+        # dashboard, chart, caveats, ids) below -- show_text=False avoids duplicating
+        # the already-streamed answer text.
         render_answer(turn.output, show_text=False)
 
     st.session_state.messages.append({"role": "assistant", "result": turn.output})
@@ -228,36 +227,83 @@ def _execute_turn(
     store: Any | None,
     config: dict[str, Any],
 ) -> TurnResult | None:
-    """Run one turn and reveal its answer text with a streaming effect.
+    """Stream one turn into a live ``st.status`` panel; return its result.
 
-    This agent's structured ``output_type`` (``AnswerResult``) means the model
-    never produces a raw text response, so pydantic-ai's ``stream_text()`` cannot
-    be used. Per the stability-over-streaming guidance we run the turn to
-    completion (non-streaming) under a spinner, then reveal the final
-    ``answer_text`` token-by-token via ``st.write_stream`` for a streamed feel.
-
-    Returns the :class:`TurnResult`, or ``None`` after surfacing an error.
+    Consumes :func:`app._agent_turn.stream_turn`, updating an expanded
+    ``st.status`` as events arrive -- accumulating reasoning text, logging each
+    tool call/result and skill call/result. On completion the status collapses
+    with a summary label and the :class:`TurnResult` is returned; on error the
+    status flips to the error state and ``None`` is returned (after dropping the
+    dangling user turn).
     """
     history = st.session_state.history
     enable_charts = config["enable_charts"]
 
+    status = st.status("Thinking...", expanded=True)
+    # A single placeholder we *rewrite* each event (container.markdown would
+    # otherwise append, duplicating content). The transcript preserves order:
+    # reasoning text streams in, and each tool/skill call adds a line.
+    body = status.empty()
+    # The final answer streams into its own placeholder below the status, so it
+    # reveals token-by-token like the activity above (the structured output's
+    # answer_text fills in via `stream_output`).
+    answer_box = st.empty()
+    transcript = ""
+    tool_calls = 0
+    turn: TurnResult | None = None
+    error: str | None = None
+
+    def _show() -> None:
+        body.markdown(transcript)
+
     try:
-        with st.spinner("Thinking..."):
-            turn = run_turn(agent, settings, prompt, history, store, enable_charts)
+        for event in stream_turn(agent, settings, prompt, history, store, enable_charts):
+            kind = event["kind"]
+            if kind == "reasoning":
+                transcript += event["text"]
+                _show()
+            elif kind in ("tool_call", "skill_call"):
+                tool_calls += 1
+                icon = "📚" if kind == "skill_call" else "🔧"
+                transcript += f"\n\n{icon} `{_format_call(event)}`"
+                _show()
+            elif kind in ("tool_result", "skill_result"):
+                transcript += " ✓"
+                _show()
+            elif kind == "answer":
+                answer_box.markdown(event["text"])
+            elif kind == "done":
+                turn = event["result"]
+            elif kind == "error":
+                error = event["message"]
     except Exception as exc:  # noqa: BLE001 - surface the real failure to the user
-        st.error(f"Agent run failed: {exc}")
+        error = str(exc)
+
+    if error is not None or turn is None:
+        message = error or "Agent run produced no result."
+        answer_box.empty()
+        status.update(label="Agent run failed", state="error", expanded=True)
+        status.error(message)
         st.session_state.messages.pop()  # drop the dangling user turn
         return None
 
-    st.write_stream(_reveal(turn.output.answer_text))
+    # Pin the complete, validated answer text (covers the no-stream fallback).
+    if turn.output.answer_text:
+        answer_box.markdown(turn.output.answer_text)
+
+    plural = "s" if tool_calls != 1 else ""
+    status.update(
+        label=f"Done — {tool_calls} tool call{plural}",
+        state="complete",
+        expanded=False,
+    )
     return turn
 
 
-def _reveal(text: str, chunk_size: int = 4, delay: float = 0.012) -> Iterator[str]:
-    """Yield ``text`` in small chunks for a token-by-token reveal effect."""
-    for start in range(0, len(text), chunk_size):
-        yield text[start : start + chunk_size]
-        time.sleep(delay)
+def _format_call(event: dict[str, Any]) -> str:
+    """Render a tool/skill call event as ``name(args)`` for the status panel."""
+    args = event.get("args", "")
+    return f"{event['name']}({args})"
 
 
 # --------------------------------------------------------------------------- #

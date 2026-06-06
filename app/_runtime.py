@@ -34,6 +34,7 @@ from urllib.parse import urlparse
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
+    from concurrent.futures import Future
 
     from finance_agent.config import Settings
     from finance_agent.skills.store import SkillStore
@@ -78,6 +79,17 @@ class _LoopHolder:
         """Run ``coro`` to completion on the background loop and return its result."""
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result()
+
+    def submit(self, coro: Coroutine[Any, Any, Any]) -> Future[Any]:
+        """Schedule ``coro`` on the background loop and return its ``Future``.
+
+        Unlike :meth:`run`, this does *not* block: the caller can drain results
+        produced by the coroutine (e.g. via a thread-safe queue) and call
+        ``future.result()`` afterwards to surface any exception. This is the hook
+        the streaming chat path uses to drive ``agent.iter`` while the Streamlit
+        thread consumes events live.
+        """
+        return asyncio.run_coroutine_threadsafe(coro, self._loop)
 
 
 _LOOP_HOLDER: _LoopHolder | None = None
