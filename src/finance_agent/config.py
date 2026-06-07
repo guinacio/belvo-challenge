@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     # Observability
     log_level: str = "INFO"
     logfire_enabled: bool = False
+    feedback_log: Path = Path("feedback.jsonl")
 
     # Credentials (read from ANTHROPIC_API_KEY, not BELVO_ prefixed)
     anthropic_api_key: str | None = Field(

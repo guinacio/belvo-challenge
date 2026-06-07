@@ -16,6 +16,10 @@ wheels/
 # Local user skills
 skills_user/
 
+# Persisted chat feedback log
+feedback.jsonl
+feedback*.jsonl
+
 # Tooling caches
 .mypy_cache
 .pytest_cache
