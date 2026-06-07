@@ -1,18 +1,29 @@
 """Streamlit frontend for the Belvo finance agent.
 
-A single-page app navigated by sidebar selection with three views:
+A single page with a slim sidebar and a tabbed main area:
 
-* **Chat** -- converse with the agent; the answer text streams, then any cards,
-  dashboard, chart, caveats, and supporting transaction ids render below it.
-  Conversation is threaded across turns via the pydantic-ai message history.
-* **Trace** -- per-turn tool-call records (tool, args, latency, rows, ok/error)
-  and token usage.
-* **Skills** -- list/view/upload/delete skills via the shared ``SkillStore``.
+* **Sidebar** -- a "New conversation" button, MCP reachability badges (Belvo +
+  Chart), and a "Settings" button that opens a focused settings dialog. All
+  configuration lives in the dialog, not the always-visible sidebar.
+* **Settings dialog** (``@st.dialog``) -- model, temperature, charts/skills
+  toggles, and the full skills manager. Edits are staged on dialog-scoped widget
+  keys and copied to canonical ``st.session_state`` config keys on **Apply**.
+* **Chat tab** -- converse with the agent; the answer text streams, then any
+  cards, dashboard, chart, caveats, and supporting transaction ids render below
+  it. Conversation is threaded across turns via the pydantic-ai message history.
+* **Trace tab** -- per-turn tool-call records (tool, args, latency, rows,
+  ok/error) and token usage.
 
-The sidebar controls model, temperature, charts/skills toggles, shows MCP
-reachability, and starts a new conversation. The agent, skill store, and chart
-MCP server are cached as resources (the chart server keyed only to its address;
-the agent keyed on model/temperature/charts/skills) so reruns are cheap.
+The pinned ``st.chat_input`` lives at the top level (outside the tabs) so it
+stays anchored to the page bottom; submissions (and empty-state suggestion pills)
+stage a prompt on ``st.session_state._pending`` and rerun, and the Chat tab
+consumes it. Configuration flows entirely through ``st.session_state``: the main
+flow reads the canonical config keys to compute the effective charts toggle and
+build (cache) the agent.
+
+The agent, skill store, and chart MCP server are cached as resources (the chart
+server keyed only to its address; the agent keyed on model/temperature/
+charts/skills) so reruns are cheap.
 
 Run::
 
@@ -22,6 +33,8 @@ Run::
 from __future__ import annotations
 
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +45,8 @@ if str(_REPO_ROOT) not in sys.path:
 
 import streamlit as st  # noqa: E402
 from app._agent_turn import TurnResult, stream_turn  # noqa: E402
-from app._render import render_answer, render_trace  # noqa: E402
+from app._feedback import load_feedback, record_feedback  # noqa: E402
+from app._render import md_escape, render_answer, render_trace  # noqa: E402
 from app._runtime import (  # noqa: E402
     build_settings,
     ensure_api_key,
@@ -54,6 +68,26 @@ MODEL_OPTIONS = [
     "anthropic:claude-opus-4-8",
     "anthropic:claude-haiku-4-5",
 ]
+
+# Empty-state suggestion pills: representative questions drawn from eval/cases.yaml,
+# each mapped to a Material icon shown inline on the pill.
+SUGGESTIONS: dict[str, str] = {
+    ":material/account_balance: What's my total balance?": (
+        "What is my current total balance across all my accounts right now?"
+    ),
+    ":material/restaurant: Food spend, last 30 days": (
+        "How much did I spend on food in the last 30 days?"
+    ),
+    ":material/payments: Did my salary arrive this month?": (
+        "Did my salary come in this month, and if so how much was it?"
+    ),
+    ":material/repeat: Biggest recurring expense?": (
+        "What is my biggest recurring expense by average amount?"
+    ),
+    ":material/receipt_long: Largest transaction over R$ 500 (90 days)": (
+        "What is the single largest transaction over R$500 in the last 90 days?"
+    ),
+}
 
 st.set_page_config(page_title="Belvo Finance Agent", page_icon=":material/savings:", layout="wide")
 
@@ -87,7 +121,7 @@ def _cached_agent(
     enable_charts: bool,
     enable_skills: bool,
 ) -> Agent[Any, Any]:
-    """Build (and cache) the agent for the current sidebar configuration.
+    """Build (and cache) the agent for the current configuration.
 
     Rebuilt automatically whenever model, temperature, or the charts/skills
     toggles change, because those values form the cache key.
@@ -108,11 +142,17 @@ def _cached_agent(
 # --------------------------------------------------------------------------- #
 
 
-def _init_state() -> None:
-    """Initialise per-session containers for chat history and traces."""
+def _init_state(settings: Settings) -> None:
+    """Initialise per-session config, chat history, and trace containers."""
+    st.session_state.setdefault("cfg_model", MODEL_OPTIONS[0])
+    st.session_state.setdefault("cfg_temperature", float(settings.temperature))
+    st.session_state.setdefault("cfg_enable_charts", True)
+    st.session_state.setdefault("cfg_enable_skills", True)
+
     st.session_state.setdefault("messages", [])  # display dicts for st.chat_message
     st.session_state.setdefault("history", None)  # pydantic-ai ModelMessage list
     st.session_state.setdefault("turns", [])  # list of TurnResult for the trace tab
+    st.session_state.setdefault("_pending", None)  # queued prompt for the Chat tab
 
 
 def _new_conversation() -> None:
@@ -120,6 +160,66 @@ def _new_conversation() -> None:
     st.session_state.messages = []
     st.session_state.history = None
     st.session_state.turns = []
+    st.session_state._pending = None
+
+
+def _queue_prompt(prompt: str) -> None:
+    """Stage ``prompt`` for the Chat tab to consume on the next rerun."""
+    st.session_state._pending = prompt
+
+
+# --------------------------------------------------------------------------- #
+# Settings dialog
+# --------------------------------------------------------------------------- #
+
+
+@st.dialog("Settings", width="large")
+def _settings_dialog(settings: Settings) -> None:
+    """Edit model/temperature/toggles and manage skills, applied on confirm.
+
+    Widgets are bound to dialog-scoped keys (``dlg_*``) seeded from the canonical
+    config so editing here does not mutate the live config until **Apply**. On
+    Apply the staged values are copied to the canonical keys and the app reruns,
+    rebuilding the cached agent on the new key.
+    """
+    st.caption("Configure the agent. Changes apply when you press Apply.")
+
+    model = st.selectbox(
+        "Model",
+        MODEL_OPTIONS,
+        index=MODEL_OPTIONS.index(st.session_state.cfg_model),
+        key="dlg_model",
+    )
+    temperature = st.slider(
+        "Temperature",
+        0.0,
+        1.0,
+        float(st.session_state.cfg_temperature),
+        0.1,
+        key="dlg_temperature",
+    )
+    col_charts, col_skills = st.columns(2)
+    enable_charts = col_charts.toggle(
+        "Enable charts",
+        value=bool(st.session_state.cfg_enable_charts),
+        key="dlg_enable_charts",
+    )
+    enable_skills = col_skills.toggle(
+        "Enable skills",
+        value=bool(st.session_state.cfg_enable_skills),
+        key="dlg_enable_skills",
+    )
+
+    if st.button("Apply", type="primary", icon=":material/check:", width="stretch"):
+        st.session_state.cfg_model = model
+        st.session_state.cfg_temperature = temperature
+        st.session_state.cfg_enable_charts = enable_charts
+        st.session_state.cfg_enable_skills = enable_skills
+        st.rerun()
+
+    with st.expander("Skills", icon=":material/library_books:"):
+        store = get_skill_store(settings)
+        render_skills_tab(store, settings)
 
 
 # --------------------------------------------------------------------------- #
@@ -127,97 +227,212 @@ def _new_conversation() -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _render_sidebar(settings: Settings) -> dict[str, Any]:
-    """Render sidebar controls and MCP status; return the selected config."""
+def _render_sidebar(settings: Settings, *, charts_requested: bool) -> None:
+    """Render the slim sidebar: title, new-conversation, MCP badges, Settings."""
     st.sidebar.title(":material/savings: Finance Agent")
-
-    model = st.sidebar.selectbox("Model", MODEL_OPTIONS, index=0)
-    temperature = st.sidebar.slider("Temperature", 0.0, 1.0, float(settings.temperature), 0.1)
-    enable_charts = st.sidebar.toggle("Enable charts", value=True)
-    enable_skills = st.sidebar.toggle("Enable skills", value=True)
 
     st.sidebar.button(
         "New conversation",
         on_click=_new_conversation,
-        width='stretch',
+        width="stretch",
+        type="primary",
         icon=":material/refresh:",
     )
 
-    st.sidebar.divider()
     st.sidebar.subheader("MCP status")
+    with st.sidebar:
+        _status_badge("Belvo MCP", url_reachable(settings.belvo_mcp_url))
 
-    belvo_ok = url_reachable(settings.belvo_mcp_url)
-    _status_line("Belvo MCP", belvo_ok)
+        if charts_requested:
+            verdict = _cached_chart_server(settings.chart_mcp_host, settings.chart_mcp_port)
+            _status_badge("Chart MCP", bool(verdict["available"]))
+        else:
+            _status_badge("Chart MCP", False, off_label="disabled")
 
-    chart_ok = False
-    chart_detail = "disabled"
-    if enable_charts:
-        verdict = _cached_chart_server(settings.chart_mcp_host, settings.chart_mcp_port)
-        chart_ok = bool(verdict["available"])
-        chart_detail = str(verdict["detail"])
-    _status_line("Chart MCP", chart_ok, detail=chart_detail)
-
-    return {
-        "model": model,
-        "temperature": temperature,
-        "enable_charts": enable_charts and chart_ok,
-        "enable_charts_requested": enable_charts,
-        "chart_available": chart_ok,
-        "enable_skills": enable_skills,
-    }
+    if st.sidebar.button("Settings", width="stretch", icon=":material/settings:"):
+        _settings_dialog(settings)
 
 
-def _status_line(label: str, ok: bool, detail: str | None = None) -> None:
-    """Render a single colored MCP reachability indicator in the sidebar."""
-    icon = ":material/check_circle:" if ok else ":material/cancel:"
-    color = "green" if ok else "red"
-    text = f":{color}[{icon} {label}]"
-    if detail:
-        text += f"  \n:gray[{detail}]"
-    st.sidebar.markdown(text)
+def _status_badge(label: str, ok: bool, *, off_label: str | None = None) -> None:
+    """Render a single MCP reachability indicator as a colored ``st.badge``."""
+    if ok:
+        st.badge(label, icon=":material/check_circle:", color="green")
+    else:
+        text = label if off_label is None else f"{label} ({off_label})"
+        st.badge(text, icon=":material/cancel:", color="red")
 
 
 # --------------------------------------------------------------------------- #
-# Chat view
+# Chat tab
 # --------------------------------------------------------------------------- #
+
+
+def _render_persisted_status(message: dict[str, Any]) -> None:
+    """Re-render the collapsed process panel for a past assistant turn.
+
+    The live ``st.status`` is lost on rerun, so we rebuild it from the stored
+    transcript (reasoning + tool/skill activity) and the tool-call count.
+    """
+    transcript = message.get("transcript")
+    if not transcript:
+        return
+    count = int(message.get("tool_calls", 0) or 0)
+    label = f"Done — {count} tool call{'s' if count != 1 else ''}" if count else "Done"
+    with st.status(label, state="complete", expanded=False):
+        st.markdown(transcript)
+
+
+def _render_message_footer(meta: dict[str, Any] | None) -> None:
+    """Render a small gray metadata caption under an assistant answer.
+
+    Shows model, time of day, response time, and (when present) output tokens and
+    tool-call count -- the per-message footer pattern from langchain-mcp-client.
+    """
+    if not meta:
+        return
+    parts: list[str] = []
+    model = str(meta.get("model", "")).split(":")[-1]
+    if model:
+        parts.append(model)
+    if meta.get("ts"):
+        parts.append(str(meta["ts"]))
+    elapsed = meta.get("elapsed_s")
+    if isinstance(elapsed, int | float):
+        parts.append(f"{elapsed * 1000:.0f}ms" if elapsed < 1 else f"{elapsed:.1f}s")
+    usage = meta.get("usage") or {}
+    output_tokens = usage.get("output_tokens")
+    if output_tokens:
+        parts.append(f"{output_tokens} tok")
+    tools = usage.get("tool_calls")
+    if tools:
+        parts.append(f"{tools} tool{'s' if tools != 1 else ''}")
+    if parts:
+        st.caption(":material/smart_toy: " + " · ".join(parts))
 
 
 def _render_chat(agent: Agent[Any, Any], settings: Settings, config: dict[str, Any]) -> None:
-    """Render the chat history and handle a new user turn."""
+    """Render chat history, the empty-state pills, and any queued turn.
+
+    A queued prompt (from the pinned ``st.chat_input`` or a suggestion pill) is
+    consumed from ``st.session_state._pending`` at the top of this render so the
+    turn runs inside the Chat tab regardless of which tab the user submitted from.
+    """
     store = (
         _cached_skill_store(str(settings.skills_dir), str(settings.user_skills_dir))
         if config["enable_skills"]
         else None
     )
 
-    for message in st.session_state.messages:
+    pending: str | None = st.session_state._pending
+
+    if not st.session_state.messages and pending is None:
+        _render_suggestions()
+
+    for index, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             if message["role"] == "assistant" and "result" in message:
+                _render_persisted_status(message)
                 render_answer(message["result"])
+                _render_message_footer(message.get("meta"))
+                st.feedback(
+                    "thumbs",
+                    key=f"feedback-{index}",
+                    on_change=_on_feedback,
+                    args=(index,),
+                )
             else:
-                st.markdown(message["content"])
+                st.markdown(md_escape(message["content"]))
 
-    prompt = st.chat_input("Ask about balances, spending, income...")
-    if not prompt:
+    if pending is None:
         return
+
+    # Consume the queued prompt exactly once.
+    st.session_state._pending = None
+    prompt = pending
 
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
-        st.markdown(prompt)
+        st.markdown(md_escape(prompt))
 
+    started = time.perf_counter()
     with st.chat_message("assistant"):
-        turn = _execute_turn(agent, settings, prompt, store, config)
+        turn, transcript, tool_calls = _execute_turn(agent, settings, prompt, store, config)
         if turn is None:
             return
         # The status panel streamed the process and the answer text streamed into
         # its own placeholder; render only the structured extras (figures, cards,
-        # dashboard, chart, caveats, ids) below -- show_text=False avoids duplicating
-        # the already-streamed answer text.
+        # dashboard, chart, caveats, ids) below -- show_text=False avoids
+        # duplicating the already-streamed answer text.
         render_answer(turn.output, show_text=False)
+    elapsed = time.perf_counter() - started
 
-    st.session_state.messages.append({"role": "assistant", "result": turn.output})
+    st.session_state.messages.append(
+        {
+            "role": "assistant",
+            "result": turn.output,
+            "transcript": transcript,
+            "tool_calls": tool_calls,
+            "meta": {
+                "model": st.session_state.cfg_model,
+                "ts": datetime.now().strftime("%H:%M"),
+                "elapsed_s": elapsed,
+                "usage": turn.usage,
+            },
+        }
+    )
     st.session_state.history = turn.history
     st.session_state.turns.append(turn)
+    # Re-run so the just-finished answer renders through the HISTORY loop above,
+    # which re-creates the collapsed status panel from the stored transcript and
+    # attaches the single index-keyed thumbs widget. The agent is NOT re-run --
+    # the assistant message is already in session_state.
+    st.rerun()
+
+
+def _on_feedback(i: int) -> None:
+    """Record a thumbs rating for the assistant message at index ``i``.
+
+    ``st.feedback("thumbs", ...)`` stores ``1`` (up), ``0`` (down) or ``None``
+    (cleared) under ``feedback-{i}``. We map that to ``"up"``/``"down"``, pair it
+    with the nearest preceding user message and the answer text, and append one
+    row to the feedback log. A cleared rating (``None``) is a no-op.
+    """
+    rating_idx = st.session_state.get(f"feedback-{i}")
+    if rating_idx is None:
+        return
+    rating = "up" if rating_idx == 1 else "down"
+
+    messages: list[dict[str, Any]] = st.session_state.messages
+    question = ""
+    for j in range(i - 1, -1, -1):
+        if messages[j].get("role") == "user":
+            question = str(messages[j].get("content", ""))
+            break
+
+    answer = messages[i]["result"].answer_text
+    model = st.session_state.cfg_model
+    record_feedback(
+        get_settings().feedback_log,
+        rating=rating,
+        question=question,
+        answer=answer,
+        model=model,
+    )
+    st.toast("Thanks for the feedback!", icon=":material/favorite:")
+
+
+def _render_suggestions() -> None:
+    """Show clickable example questions on an empty chat; selecting one runs it."""
+    st.caption("Try asking:")
+    selected = st.pills(
+        "Suggestions",
+        list(SUGGESTIONS.keys()),
+        label_visibility="collapsed",
+        key="suggestion_pills",
+    )
+    if selected:
+        _queue_prompt(SUGGESTIONS[selected])
+        st.rerun()
 
 
 def _execute_turn(
@@ -226,15 +441,15 @@ def _execute_turn(
     prompt: str,
     store: Any | None,
     config: dict[str, Any],
-) -> TurnResult | None:
-    """Stream one turn into a live ``st.status`` panel; return its result.
+) -> tuple[TurnResult | None, str, int]:
+    """Stream one turn into a live ``st.status`` panel.
 
     Consumes :func:`app._agent_turn.stream_turn`, updating an expanded
     ``st.status`` as events arrive -- accumulating reasoning text, logging each
-    tool call/result and skill call/result. On completion the status collapses
-    with a summary label and the :class:`TurnResult` is returned; on error the
-    status flips to the error state and ``None`` is returned (after dropping the
-    dangling user turn).
+    tool call/result and skill call/result. Returns ``(turn, transcript,
+    tool_calls)``: the :class:`TurnResult` (``None`` on error, after dropping the
+    dangling user turn) plus the rendered transcript and tool-call count, so the
+    Chat tab can rebuild a collapsed status panel after the post-turn rerun.
     """
     history = st.session_state.history
     enable_charts = config["enable_charts"]
@@ -260,18 +475,18 @@ def _execute_turn(
         for event in stream_turn(agent, settings, prompt, history, store, enable_charts):
             kind = event["kind"]
             if kind == "reasoning":
-                transcript += event["text"]
+                transcript += md_escape(event["text"])
                 _show()
             elif kind in ("tool_call", "skill_call"):
                 tool_calls += 1
-                icon = "📚" if kind == "skill_call" else "🔧"
+                icon = ":material/auto_stories:" if kind == "skill_call" else ":material/build:"
                 transcript += f"\n\n{icon} `{_format_call(event)}`"
                 _show()
             elif kind in ("tool_result", "skill_result"):
-                transcript += " ✓"
+                transcript += " :material/check:"
                 _show()
             elif kind == "answer":
-                answer_box.markdown(event["text"])
+                answer_box.markdown(md_escape(event["text"]))
             elif kind == "done":
                 turn = event["result"]
             elif kind == "error":
@@ -285,11 +500,11 @@ def _execute_turn(
         status.update(label="Agent run failed", state="error", expanded=True)
         status.error(message)
         st.session_state.messages.pop()  # drop the dangling user turn
-        return None
+        return None, transcript, tool_calls
 
     # Pin the complete, validated answer text (covers the no-stream fallback).
     if turn.output.answer_text:
-        answer_box.markdown(turn.output.answer_text)
+        answer_box.markdown(md_escape(turn.output.answer_text))
 
     plural = "s" if tool_calls != 1 else ""
     status.update(
@@ -297,7 +512,7 @@ def _execute_turn(
         state="complete",
         expanded=False,
     )
-    return turn
+    return turn, transcript, tool_calls
 
 
 def _format_call(event: dict[str, Any]) -> str:
@@ -307,13 +522,16 @@ def _format_call(event: dict[str, Any]) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Trace view
+# Trace tab
 # --------------------------------------------------------------------------- #
 
 
 def _render_trace_view() -> None:
-    """Render the per-turn observability panel."""
+    """Render the per-turn observability panel and the persisted user feedback."""
     st.subheader("Observability")
+
+    _render_feedback_summary()
+
     turns: list[TurnResult] = st.session_state.turns
     if not turns:
         st.info("Run a chat turn to see tool traces and token usage here.")
@@ -325,16 +543,46 @@ def _render_trace_view() -> None:
             render_trace(turn.trace, turn.usage)
 
 
+def _render_feedback_summary() -> None:
+    """Show 👍/👎 counts and a recent-feedback table from the persisted log."""
+    st.markdown("#### User feedback")
+    entries = load_feedback(get_settings().feedback_log)
+    if not entries:
+        st.caption("No feedback yet.")
+        return
+
+    ups = sum(1 for e in entries if e.get("rating") == "up")
+    downs = sum(1 for e in entries if e.get("rating") == "down")
+    col_up, col_down = st.columns(2)
+    col_up.metric("👍 Up", ups)
+    col_down.metric("👎 Down", downs)
+
+    recent = [
+        {
+            "timestamp": str(e.get("timestamp", "")),
+            "rating": str(e.get("rating", "")),
+            "question": _truncate(str(e.get("question", "")), 80),
+        }
+        for e in reversed(entries[-20:])
+    ]
+    st.dataframe(recent, width="stretch", hide_index=True)
+
+
+def _truncate(text: str, limit: int) -> str:
+    """Trim ``text`` to ``limit`` chars with an ellipsis for table display."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
 
 
 def main() -> None:
-    """Wire settings, the API key bridge, the sidebar, and the selected view."""
-    _init_state()
-
+    """Wire settings, the API-key bridge, the sidebar dialog, and the tabbed area."""
     base_settings = get_settings()
+    _init_state(base_settings)
+
     if not ensure_api_key(base_settings):
         st.error(
             "No ANTHROPIC_API_KEY available (checked the environment and .env). "
@@ -342,9 +590,22 @@ def main() -> None:
         )
         st.stop()
 
-    config = _render_sidebar(base_settings)
+    # Read configuration from session state (edited by the Settings dialog).
+    model: str = st.session_state.cfg_model
+    temperature: float = st.session_state.cfg_temperature
+    charts_requested: bool = st.session_state.cfg_enable_charts
+    enable_skills: bool = st.session_state.cfg_enable_skills
 
-    if config["enable_charts_requested"] and not config["chart_available"]:
+    _render_sidebar(base_settings, charts_requested=charts_requested)
+
+    # Charts are only effective when requested AND the chart MCP is reachable.
+    chart_available = False
+    if charts_requested:
+        verdict = _cached_chart_server(base_settings.chart_mcp_host, base_settings.chart_mcp_port)
+        chart_available = bool(verdict["available"])
+    enable_charts = charts_requested and chart_available
+
+    if charts_requested and not chart_available:
         st.warning(
             "Chart MCP server is not reachable; charts are disabled for this session. "
             "Numeric answers still work, and any chart spec the model emits will still "
@@ -352,28 +613,22 @@ def main() -> None:
             icon=":material/warning:",
         )
 
-    settings = build_settings(config["model"], config["temperature"])
-    agent = _cached_agent(
-        config["model"],
-        config["temperature"],
-        config["enable_charts"],
-        config["enable_skills"],
-    )
+    settings = build_settings(model, temperature)
+    agent = _cached_agent(model, temperature, enable_charts, enable_skills)
+    config: dict[str, Any] = {"enable_charts": enable_charts, "enable_skills": enable_skills}
 
-    view = st.sidebar.radio(
-        "View",
-        ["Chat", "Trace", "Skills"],
-        label_visibility="collapsed",
-        horizontal=True,
-    )
-
-    if view == "Chat":
+    chat_tab, trace_tab = st.tabs([":material/chat: Chat", ":material/search: Trace"])
+    with chat_tab:
         _render_chat(agent, settings, config)
-    elif view == "Trace":
+    with trace_tab:
         _render_trace_view()
-    else:
-        store = get_skill_store(settings)
-        render_skills_tab(store, settings)
+
+    # Keep the chat input at the top level so it stays pinned to the page bottom.
+    # On submit, queue the prompt and rerun; the Chat tab consumes it (so a submit
+    # from the Trace tab still renders the turn in the Chat tab).
+    if prompt := st.chat_input("Ask about balances, spending, income..."):
+        _queue_prompt(prompt)
+        st.rerun()
 
 
 if __name__ == "__main__":
