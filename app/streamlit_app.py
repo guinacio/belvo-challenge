@@ -341,6 +341,7 @@ def _render_chat(agent: Agent[Any, Any], settings: Settings, config: dict[str, A
                     on_change=_on_feedback,
                     args=(index,),
                 )
+                _render_skill_confirm(index, message, store)
             else:
                 st.markdown(md_escape(message["content"]))
 
@@ -373,6 +374,7 @@ def _render_chat(agent: Agent[Any, Any], settings: Settings, config: dict[str, A
             "result": turn.output,
             "transcript": transcript,
             "tool_calls": tool_calls,
+            "pending_skill": turn.pending_skill,
             "meta": {
                 "model": st.session_state.cfg_model,
                 "ts": datetime.now().strftime("%H:%M"),
@@ -420,6 +422,53 @@ def _on_feedback(i: int) -> None:
         model=model,
     )
     st.toast("Thanks for the feedback!", icon=":material/favorite:")
+
+
+def _render_skill_confirm(index: int, message: dict[str, Any], store: Any | None) -> None:
+    """Render the confirm UI for a skill the agent *staged* via ``save_skill``.
+
+    ``save_skill`` never writes to disk -- it only stages a proposal
+    (``{"name", "description", "body"}``) on the turn. Nothing is persisted until the
+    user clicks **Save** here, which calls :meth:`SkillStore.save`. The user's choice
+    is recorded on the message (``skill_resolved``) so the prompt does not reappear
+    after the rerun.
+    """
+    pending = message.get("pending_skill")
+    if not pending:
+        return
+
+    resolved = message.get("skill_resolved")
+    if resolved == "saved":
+        st.caption(f":material/check: Saved skill `{pending['name']}`.")
+        return
+    if resolved == "discarded":
+        st.caption(f":material/close: Discarded the drafted skill `{pending['name']}`.")
+        return
+
+    name, description, body = pending["name"], pending["description"], pending["body"]
+    with st.container(border=True):
+        st.markdown(f":material/auto_stories: **The agent drafted a reusable skill:** `{name}`")
+        st.caption(md_escape(description))
+        with st.expander("Preview SKILL.md"):
+            st.code(body, language="markdown")
+        save_col, discard_col = st.columns(2)
+        if save_col.button(
+            "Save skill", key=f"save-skill-{index}", type="primary", icon=":material/save:"
+        ):
+            if store is None:
+                st.warning("Skills are disabled -- enable them in Settings to save.")
+            else:
+                try:
+                    store.save(name, description, body)
+                except Exception as exc:  # noqa: BLE001 - surface, don't crash the chat
+                    st.error(f"Could not save skill: {exc}")
+                else:
+                    message["skill_resolved"] = "saved"
+                    st.toast(f"Saved skill '{name}'", icon=":material/check:")
+                    st.rerun()
+        if discard_col.button("Discard", key=f"discard-skill-{index}", icon=":material/close:"):
+            message["skill_resolved"] = "discarded"
+            st.rerun()
 
 
 def _render_suggestions() -> None:

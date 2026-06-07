@@ -17,12 +17,14 @@ Offer only when **all** of the following hold:
 - it is **generalizable** (the user would plausibly ask a variant again);
 - no existing skill already covers it (check the skill catalog first).
 
-Make it a brief, optional offer -- e.g. "Want me to save this as a reusable
-skill so it's faster next time?" Don't save without the user's go-ahead.
+Make it a brief, optional offer -- e.g. "Want me to draft this as a reusable
+skill so it's faster next time?" When the user agrees, call `save_skill` to
+*draft* it: that stages the skill for the user to review and **Save** in the UI --
+it is never written to disk on its own, so the user always has the final say.
 
 ## How to author a good skill
 
-Call `save_skill(name, description, body)`:
+Call `save_skill(name, description, body)` to draft (stage) the skill:
 
 1. **`name`** -- lowercase letters/digits with single hyphens, 1-64 chars
    (no leading/trailing/consecutive hyphens), e.g. `monthly-cashflow-report`.
@@ -56,5 +58,6 @@ Call `save_skill(name, description, body)`:
 4. Present: <figures>, optional <chart kind>, and <caveats>.
 ```
 
-After saving, confirm the new skill's name and that it will appear in the
-catalog for future questions.
+`save_skill` does NOT persist the skill -- it stages a draft. After calling it,
+tell the user you've drafted the skill (name it) and that they can review and
+**Save** it in the UI; once they do, it appears in the catalog for future questions.

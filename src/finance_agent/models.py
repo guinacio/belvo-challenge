@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 _BELVO_CONFIG = ConfigDict(extra="allow", populate_by_name=True)
 
@@ -262,17 +262,17 @@ class DashboardSpec(BaseModel):
 
     title: str | None = None
     columns: int = 3
-    elements: list[DashboardElement] = []
+    elements: list[DashboardElement] = Field(default_factory=list)
 
 
 class AnswerResult(BaseModel):
     """Structured agent output the UI and eval can consume deterministically."""
 
     answer_text: str
-    figures: list[Figure] = []
-    supporting_transaction_ids: list[str] = []
+    figures: list[Figure] = Field(default_factory=list)
+    supporting_transaction_ids: list[str] = Field(default_factory=list)
     chart: ChartSpec | None = None
-    cards: list[CardSpec] = []
+    cards: list[CardSpec] = Field(default_factory=list)
     table: TableSpec | None = None
     dashboard: DashboardSpec | None = None
-    caveats: list[str] = []
+    caveats: list[str] = Field(default_factory=list)

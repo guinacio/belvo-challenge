@@ -30,7 +30,9 @@ class Deps:
     multi-tool answer fetches the full transaction history at most once. ``today``
     pins the reference date for deterministic, time-relative evals (``None`` => the
     real current date). ``skill_store`` is typed loosely to avoid a hard import on
-    the sibling ``finance_agent.skills.store`` module.
+    the sibling ``finance_agent.skills.store`` module. ``pending_skill`` is a skill
+    *proposal* staged by ``save_skill`` ({"name", "description", "body"}); it is NOT
+    written to disk -- the UI surfaces it for the user to review and confirm.
     """
 
     data: DataAccess
@@ -39,3 +41,4 @@ class Deps:
     skill_store: Any | None = None
     transactions: list[Transaction] | None = None
     today: date | None = None
+    pending_skill: dict[str, str] | None = None

@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import frontmatter
 from pydantic_ai import RunContext
@@ -106,10 +106,10 @@ def _parse_skill(skill_dir: Path) -> SkillMeta:
 class SkillStore:
     """Discovers and manages skills across one or more directories.
 
-    Directories are searched in order; the first match for a given name wins, so
-    later (e.g. bundled) directories act as fallbacks behind earlier (user)
-    directories. New skills authored via :meth:`save` are written to the *last*
-    directory (the user/writable location).
+    When a name appears in more than one directory, the **later** directory wins, so
+    a user-authored skill in :attr:`write_dir` (the last directory) shadows a bundled
+    one of the same name. New skills authored via :meth:`save` are written to that
+    last (user/writable) directory.
     """
 
     def __init__(self, dirs: list[Path]) -> None:
@@ -226,9 +226,11 @@ def register_skill_tools(agent: Agent, store: SkillStore) -> None:
 
     * ``load_skill(name)`` -- read a skill's full ``SKILL.md`` (activation);
     * ``read_skill_file(name, rel_path)`` -- read a referenced file (execution);
-    * ``save_skill(name, description, body)`` -- crystallize a new skill.
+    * ``save_skill(name, description, body)`` -- *propose* a new skill (staged, NOT
+      written -- the user confirms in the UI).
 
-    The agent's ``Deps`` is not introspected here; tools close over ``store``.
+    The read tools close over ``store``; ``save_skill`` validates the proposal and
+    stages it on ``ctx.deps.pending_skill`` for the UI to confirm and persist.
     """
 
     @agent.tool
@@ -251,16 +253,26 @@ def register_skill_tools(agent: Agent, store: SkillStore) -> None:
 
     @agent.tool
     def save_skill(
-        ctx: RunContext[object],
+        ctx: RunContext[Any],
         name: str,
         description: str,
         body: str,
     ) -> str:
-        """Crystallize a completed analysis into a new reusable skill.
+        """Propose a new reusable skill -- STAGED for the user to confirm, not saved.
 
-        ``name`` must be lowercase-hyphenated (1-64 chars); ``description`` (1-1024
-        chars) should say when to use the skill; ``body`` is the Markdown
-        procedure (numbered steps referencing the agent's tools).
+        Use this to crystallize a completed, reusable analysis. ``name`` must be
+        lowercase-hyphenated (1-64 chars); ``description`` (1-1024 chars) should say
+        when to use the skill; ``body`` is the Markdown procedure (numbered steps
+        referencing the agent's tools).
+
+        This does NOT write to disk: it validates the proposal and stages it. The
+        user reviews it in the UI and only then is it persisted. After calling this,
+        tell the user you've drafted the skill and that they can review and save it.
         """
-        path = store.save(name, description, body)
-        return f"Saved skill {name!r} to {path}"
+        validate_name(name)
+        validate_description(description)
+        ctx.deps.pending_skill = {"name": name, "description": description, "body": body}
+        return (
+            f"Drafted skill {name!r} and staged it for review -- it is NOT saved yet. "
+            "The user must confirm in the UI; let them know it's ready to review and save."
+        )

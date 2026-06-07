@@ -4,8 +4,8 @@ Two consumers:
 
 * :func:`build_belvo_client` returns a raw ``fastmcp.Client`` used by the
   data-access layer to call the Belvo MCP directly and parse responses.
-* :func:`build_belvo_server` / :func:`build_chart_server` return Pydantic AI
-  ``MCPServerStreamableHTTP`` toolsets to attach to the agent (later phases).
+* :func:`build_chart_server` returns a Pydantic AI ``MCPServerStreamableHTTP``
+  toolset to attach to the agent.
 """
 
 from __future__ import annotations
@@ -32,14 +32,6 @@ def build_belvo_transport(settings: Settings) -> StreamableHttpTransport:
 def build_belvo_client(settings: Settings) -> Client[StreamableHttpTransport]:
     """Build a ``fastmcp.Client`` for the authenticated Belvo MCP."""
     return Client(build_belvo_transport(settings))
-
-
-def build_belvo_server(settings: Settings) -> MCPServerStreamableHTTP:
-    """Build the Pydantic AI Belvo MCP toolset (Streamable HTTP + bearer auth)."""
-    return MCPServerStreamableHTTP(
-        settings.belvo_mcp_url,
-        headers=_bearer_headers(settings.belvo_mcp_token),
-    )
 
 
 def build_chart_server(settings: Settings) -> MCPServerStreamableHTTP:

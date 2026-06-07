@@ -4,11 +4,7 @@ A turn must run inside an event loop, open the Belvo data layer, build a fresh
 :class:`Deps` (with a per-turn :class:`TraceBuffer`), and -- when charts are on --
 open the agent so the chart MCP toolset connects.
 
-:func:`run_turn` runs one turn to completion on the shared background loop and
-returns a :class:`TurnResult` bundling the final :class:`AnswerResult`, the
-updated pydantic-ai message history, the per-turn trace records, and token usage.
-
-:func:`stream_turn` drives the same turn with ``agent.iter`` and yields the
+:func:`stream_turn` drives the agent turn with ``agent.iter`` and yields the
 *process* live -- reasoning text, tool calls/results, and skill calls/results --
 so the chat can surface what the agent is doing as it happens, then renders the
 structured answer once the ``done`` event arrives.
@@ -33,9 +29,9 @@ from __future__ import annotations
 import queue
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from app._runtime import get_loop, run_async
+from app._runtime import get_loop
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -64,6 +60,9 @@ class TurnResult:
     history: list[ModelMessage]
     trace: list[ToolCallRecord] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)
+    # A skill the agent drafted via ``save_skill`` this turn, staged for the user to
+    # confirm in the UI ({"name", "description", "body"}); ``None`` if none drafted.
+    pending_skill: dict[str, str] | None = None
 
 
 def _make_deps(data: Any, settings: Settings, skill_store: Any | None) -> Any:
@@ -77,49 +76,6 @@ def _make_deps(data: Any, settings: Settings, skill_store: Any | None) -> Any:
         trace=TraceBuffer(),
         skill_store=skill_store,
         today=None,
-    )
-
-
-async def _run_turn_async(
-    agent: Agent[Any, Any],
-    settings: Settings,
-    user_message: str,
-    history: list[ModelMessage] | None,
-    skill_store: Any | None,
-    enable_charts: bool,
-) -> TurnResult:
-    """Open the data layer + (optionally) the agent, then run one turn."""
-    from finance_agent.data_access import DataAccess
-    from finance_agent.observability import log_usage
-
-    async with DataAccess(settings) as data:
-        deps = _make_deps(data, settings, skill_store)
-        agent_cm = agent if enable_charts else nullcontext()
-        async with agent_cm:
-            result = await agent.run(user_message, deps=deps, message_history=history)
-        usage = log_usage(result)
-        return TurnResult(
-            output=result.output,
-            history=list(result.all_messages()),
-            trace=deps.trace.list(),
-            usage=usage,
-        )
-
-
-def run_turn(
-    agent: Agent[Any, Any],
-    settings: Settings,
-    user_message: str,
-    history: list[ModelMessage] | None,
-    skill_store: Any | None,
-    enable_charts: bool,
-) -> TurnResult:
-    """Run one non-streaming turn and return the structured :class:`TurnResult`."""
-    return cast(
-        "TurnResult",
-        run_async(
-            _run_turn_async(agent, settings, user_message, history, skill_store, enable_charts)
-        ),
     )
 
 
@@ -280,6 +236,7 @@ async def _stream_turn_async(
                     history=list(result.all_messages()),
                     trace=deps.trace.list(),
                     usage=log_usage(result),
+                    pending_skill=deps.pending_skill,
                 )
                 _emit({"kind": "done", "result": turn})
     except Exception as exc:  # noqa: BLE001 - surface to consumer, then re-raise
