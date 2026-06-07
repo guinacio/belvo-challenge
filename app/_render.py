@@ -26,6 +26,15 @@ if TYPE_CHECKING:
     from finance_agent.observability import ToolCallRecord
 
 
+def md_escape(text: str) -> str:
+    """Escape ``$`` so Streamlit markdown doesn't parse e.g. ``R$ 500`` as LaTeX.
+
+    Streamlit renders text between ``$`` pairs as math; without this, "R$ 8,431 and
+    R$ 8,495" collapses into a mangled formula. Escaping every ``$`` keeps it literal.
+    """
+    return text.replace("$", r"\$")
+
+
 def render_chart(spec: ChartSpec) -> None:
     """Render a :class:`ChartSpec` via the renderer (Prefab HTML or Altair).
 
@@ -41,9 +50,9 @@ def render_chart(spec: ChartSpec) -> None:
         return
 
     if isinstance(rendered, str):
-        st.iframe(rendered, height=420)
+        st.iframe(rendered, height=357)
     else:
-        st.altair_chart(rendered, width='stretch')
+        st.altair_chart(rendered, width="stretch")
 
 
 def render_cards(cards: list[CardSpec]) -> None:
@@ -57,7 +66,7 @@ def render_cards(cards: list[CardSpec]) -> None:
         return
 
     if html is not None:
-        st.iframe(html, height=190)
+        st.iframe(html, height=160)
         return
 
     columns = st.columns(min(len(cards), 3))
@@ -81,8 +90,13 @@ def render_dashboard(dashboard: DashboardSpec) -> None:
         return
 
     if html is not None:
-        rows = math.ceil(len(dashboard.elements) / max(dashboard.columns, 1))
-        height = min(max(rows, 1) * 340, 900)
+        grid_rows = math.ceil(len(dashboard.elements) / max(dashboard.columns, 1))
+        # Tables are the tall element; size for the largest one so it doesn't scroll.
+        table_rows = max(
+            (len(e.table.rows) for e in dashboard.elements if e.table is not None),
+            default=0,
+        )
+        height = min(grid_rows * 255 + table_rows * 39, 1360)
         st.iframe(html, height=height)
         return
 
@@ -98,7 +112,7 @@ def render_dashboard(dashboard: DashboardSpec) -> None:
                     delta=element.card.delta,
                 )
             elif element.chart is not None:
-                st.altair_chart(to_altair(element.chart), width='stretch')
+                st.altair_chart(to_altair(element.chart), width="stretch")
             elif element.table is not None:
                 _render_table_native(element.table)
             elif element.text is not None:
@@ -137,7 +151,7 @@ def _render_table_native(table: TableSpec) -> None:
         st.caption(table.title)
     st.dataframe(
         [{headers.get(k, k): v for k, v in row.items()} for row in flat_rows],
-        width='stretch',
+        width="stretch",
         hide_index=True,
     )
 
@@ -187,7 +201,9 @@ def render_table(table: TableSpec) -> None:
         return
 
     if html is not None:
-        height = min(max(len(table.rows), 1) * 44 + 130, 760)
+        # Size the iframe to fit all rows (header + badge strip + rows + padding) so
+        # the table doesn't scroll vertically for the common case.
+        height = min(max(len(table.rows), 1) * 41 + 204, 1360)
         st.iframe(html, height=height)
         return
     _render_table_native(table)
@@ -201,7 +217,7 @@ def render_answer(result: AnswerResult, *, show_text: bool = True) -> None:
     metric cards), which the model formats correctly per value type.
     """
     if show_text and result.answer_text:
-        st.markdown(result.answer_text)
+        st.markdown(md_escape(result.answer_text))
 
     if result.cards:
         render_cards(result.cards)
@@ -216,7 +232,7 @@ def render_answer(result: AnswerResult, *, show_text: bool = True) -> None:
         render_chart(result.chart)
 
     for caveat in result.caveats:
-        st.warning(caveat, icon=":material/info:")
+        st.warning(md_escape(caveat), icon=":material/info:")
 
     if result.supporting_transaction_ids:
         with st.expander(f"Supporting transactions ({len(result.supporting_transaction_ids)})"):
@@ -247,4 +263,4 @@ def render_trace(records: list[ToolCallRecord], usage: dict[str, int]) -> None:
         }
         for record in records
     ]
-    st.dataframe(rows, width='stretch', hide_index=True)
+    st.dataframe(rows, width="stretch", hide_index=True)

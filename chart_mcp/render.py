@@ -308,7 +308,7 @@ def render_table_spec(table: TableSpec) -> str | None:
     from prefab_ui.app import PrefabApp
     from prefab_ui.components import Card, CardContent, CardHeader, CardTitle
 
-    with PrefabApp(css_class="p-4") as app, Card():
+    with PrefabApp(css_class="py-2 px-1") as app, Card():
         if table.title:
             with CardHeader():
                 CardTitle(table.title)
@@ -344,7 +344,7 @@ def render_dashboard_spec(dashboard: DashboardSpec) -> str | None:
         Separator,
     )
 
-    with PrefabApp(css_class="p-4") as app:
+    with PrefabApp(css_class="py-2 px-1") as app:
         if dashboard.title:
             Heading(dashboard.title, level=3, css_class="mb-4")
         with Grid(columns=dashboard.columns, gap=4, row_height="auto"):
