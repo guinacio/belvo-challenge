@@ -8,9 +8,10 @@ A single page with a slim sidebar and a tabbed main area:
 * **Settings dialog** (``@st.dialog``) -- model, temperature, charts/skills
   toggles, and the full skills manager. Edits are staged on dialog-scoped widget
   keys and copied to canonical ``st.session_state`` config keys on **Apply**.
-* **Chat tab** -- converse with the agent; the answer text streams, then any
-  cards, dashboard, chart, caveats, and supporting transaction ids render below
-  it. Conversation is threaded across turns via the pydantic-ai message history.
+* **Chat tab** -- converse with the agent; the agent's tool/skill activity shows
+  live in a status panel, then the answer and any cards, dashboard, chart,
+  caveats, and supporting transaction ids render once the typed AnswerResult is
+  complete. Conversation is threaded across turns via the pydantic-ai history.
 * **Trace tab** -- per-turn tool-call records (tool, args, latency, rows,
   ok/error) and token usage.
 
@@ -509,9 +510,9 @@ def _execute_turn(
     # otherwise append, duplicating content). The transcript preserves order:
     # reasoning text streams in, and each tool/skill call adds a line.
     body = status.empty()
-    # The final answer streams into its own placeholder below the status, so it
-    # reveals token-by-token like the activity above (the structured output's
-    # answer_text fills in via `stream_output`).
+    # The final answer renders below the status once the typed AnswerResult is
+    # complete -- it is a validated tool-call payload, not a text stream, so it is
+    # NOT shown token-by-token (a deliberate trade-off of structured output).
     answer_box = st.empty()
     transcript = ""
     tool_calls = 0
@@ -552,7 +553,7 @@ def _execute_turn(
         st.session_state.messages.pop()  # drop the dangling user turn
         return None, transcript, tool_calls
 
-    # Pin the complete, validated answer text (covers the no-stream fallback).
+    # Render the complete, validated answer text.
     if turn.output.answer_text:
         answer_box.markdown(md_escape(turn.output.answer_text))
 

@@ -186,6 +186,11 @@ roundtrips, and chart-spec tests. **64 tests pass**; `ruff` and `mypy --strict` 
   and disables charts (with a warning) if it's unreachable — numeric answers still work.
 - **Per-turn data-layer connection.** Simpler lifecycle than a long-lived pool; the session
   transaction cache avoids refetching within a turn.
+- **No answer-token streaming (typed, deterministic output).** The agent returns a validated
+  `AnswerResult` (figures + visuals), so the answer arrives as a structured tool-call payload, not a
+  text stream — it renders once complete rather than token-by-token. I chose verifiable, structured
+  output over streaming. (The agent's tool & skill *activity* still shows live in the status panel
+  and the Trace tab — that's process visibility, not answer streaming.)
 - **Extended thinking left off (rich schema over chain-of-thought).** Turning on Anthropic
   "thinking" makes Pydantic AI auto-select strict `NativeOutput`, which our setup can't satisfy two
   ways: (1) the *combined* grammar of all the tool schemas + the rich `AnswerResult` exceeds
@@ -200,17 +205,18 @@ roundtrips, and chart-spec tests. **64 tests pass**; `ruff` and `mypy --strict` 
 
 ## Scope & breadth
 
-The brief stresses *quality over breadth* — but it also invites a "plus", naming **streaming** and
-**charts** specifically. So I did the **core slice well** (typed tools, deterministic aggregations,
-structured output, a real eval) and added the encouraged extras **core-first, with graceful
-degradation**: each layer — live streaming, the chart MCP, the skills layer, dashboards/theming — is
-independent and degrades cleanly when disabled or unreachable (charts off ⇒ numeric answers still
-work; no skill store ⇒ the agent runs without it). Breadth never sits on the core's critical path.
+The brief stresses *quality over breadth* — but it also invites a "plus" (it names streaming and
+charts). So I did the **core slice well** (typed tools, deterministic aggregations, structured
+output, a real eval) and added two encouraged extras — **charts** and a **skills layer** —
+**core-first, with graceful degradation**: each layer (the chart MCP, the skills layer,
+dashboards/theming) is independent and degrades cleanly when disabled or unreachable (charts off ⇒
+numeric answers still work; no skill store ⇒ the agent runs without it). I deliberately did **not**
+add answer **streaming** — a trade-off of the typed, deterministic `AnswerResult` (see Trade-offs).
+Breadth never sits on the core's critical path.
 
 ## What I consciously cut (and why)
 
 - **Auth / multi-user / deployment / CI** — out of scope per the brief (single synthetic user).
-- **Streaming structured output token-by-token** — answer text streams; the structured object is finalized at the end (correctness over flashiness).
 - **Exhaustive edge cases** beyond the representative eval set, and a compiled "replayable skill" format. Both are natural next steps, not needed to demonstrate the slice.
 
 ---

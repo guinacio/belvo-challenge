@@ -116,8 +116,10 @@ Different work went to differently-shaped agents:
   and it shows the Agent Skills standard working end-to-end: an official, versioned skill consumed by
   a subagent here, the same format we *author* skills in for the agent itself (§6). That agent also
   handled a subtle constraint on its own: because the agent uses a structured `output_type`, Pydantic
-  AI's `stream_text()` doesn't apply, so it ran turns non-streaming and revealed the final text with a
-  typing effect — *stability over a fragile streaming bridge*.
+  AI's `stream_text()` doesn't apply, so turns run **non-streaming**: the answer renders once the typed
+  `AnswerResult` is complete (a validated tool-call payload, not a token stream). That's a deliberate
+  *trade-off of the structured output* — the tool/skill **activity** still shows live, but the answer
+  itself is not token-streamed.
 
 The orchestrator's job was to **scope each agent precisely and review its output** (types, tool
 boundaries, foot-guns), not to hand-write everything.
