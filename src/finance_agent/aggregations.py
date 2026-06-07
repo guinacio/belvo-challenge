@@ -14,10 +14,10 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from statistics import mean
-from typing import Any
+from statistics import mean, median
+from typing import Any, Literal
 
-from finance_agent.models import Account, Transaction
+from finance_agent.models import Account, Transaction, TransactionType
 
 
 def _parse_date(value: str | None) -> date | None:
@@ -201,3 +201,120 @@ def recurring_expenses(txns: list[Transaction]) -> list[dict[str, Any]]:
 
     results.sort(key=lambda r: r["avg_amount"], reverse=True)
     return results
+
+
+GroupBy = Literal[
+    "none", "category", "subcategory", "type", "merchant", "month", "weekday", "day", "week", "year"
+]
+"""Dimension to bucket transactions by in :func:`query_transactions`."""
+
+Agg = Literal["sum", "count", "avg", "min", "max", "median"]
+"""Reduction applied to each bucket's ``amount`` values in :func:`query_transactions`."""
+
+
+def _group_key(txn: Transaction, group_by: GroupBy) -> str:
+    """Return ``txn``'s bucket label under ``group_by`` (readable, never empty)."""
+    if group_by == "none":
+        return "all"
+    if group_by == "category":
+        return txn.category or "Uncategorized"
+    if group_by == "subcategory":
+        return txn.subcategory or "Uncategorized"
+    if group_by == "type":
+        return txn.type or "UNKNOWN"
+    if group_by == "merchant":
+        if txn.merchant and txn.merchant.name:
+            return txn.merchant.name
+        return (txn.description or "").strip() or "Unknown"
+    when = _txn_date(txn)
+    if when is None:
+        return "Unknown date"
+    if group_by == "month":
+        return f"{when.year:04d}-{when.month:02d}"
+    if group_by == "weekday":
+        return when.strftime("%A")
+    if group_by == "day":
+        return when.isoformat()
+    if group_by == "week":
+        iso = when.isocalendar()
+        return f"{iso.year:04d}-W{iso.week:02d}"
+    return f"{when.year:04d}"  # group_by == "year"
+
+
+def _reduce(amounts: list[float], agg: Agg) -> float:
+    """Reduce a bucket's ``amounts`` to a single value under ``agg`` (``count`` ignores them)."""
+    if agg == "count":
+        return float(len(amounts))
+    if not amounts:
+        return 0.0
+    if agg == "sum":
+        return sum(amounts)
+    if agg == "avg":
+        return mean(amounts)
+    if agg == "min":
+        return min(amounts)
+    if agg == "max":
+        return max(amounts)
+    return median(amounts)
+
+
+def query_transactions(
+    txns: list[Transaction],
+    *,
+    type: TransactionType | None = None,
+    category: str | None = None,
+    since: date | None = None,
+    until: date | None = None,
+    amount_gte: float | None = None,
+    amount_lte: float | None = None,
+    description_contains: str | None = None,
+    group_by: GroupBy = "none",
+    agg: Agg = "sum",
+    top: int | None = None,
+) -> dict[str, Any]:
+    """General ``filter -> group -> aggregate`` over transactions.
+
+    Filters (all optional, AND-combined): ``type`` (INFLOW/OUTFLOW), ``category``
+    (exact, case-insensitive), the inclusive date window ``[since, until]``,
+    ``amount_gte`` / ``amount_lte``, and ``description_contains`` (case-insensitive
+    substring). Surviving rows are bucketed by ``group_by`` and each bucket's
+    ``amount`` values reduced by ``agg`` (``count`` ignores amounts). Buckets are
+    sorted by the aggregated value descending, optionally capped to the ``top`` N.
+
+    Returns ``{"matched", "group_by", "agg", "groups"}`` where ``matched`` is the row
+    count after filtering and each group is ``{"group", "value", "count"}``. For
+    ``group_by="none"`` there is a single ``"all"`` bucket. This is the general
+    fallback; the specific aggregations stay the primary, precise path.
+    """
+    target_cat = category.casefold() if category else None
+    needle = description_contains.casefold() if description_contains else None
+
+    grouped: dict[str, list[float]] = defaultdict(list)
+    matched = 0
+    for txn in txns:
+        if type is not None and txn.type != type:
+            continue
+        if target_cat is not None and (txn.category or "").casefold() != target_cat:
+            continue
+        if amount_gte is not None and txn.amount < amount_gte:
+            continue
+        if amount_lte is not None and txn.amount > amount_lte:
+            continue
+        if needle is not None and needle not in (txn.description or "").casefold():
+            continue
+        when = _txn_date(txn)
+        if since is not None and (when is None or when < since):
+            continue
+        if until is not None and (when is None or when > until):
+            continue
+        matched += 1
+        grouped[_group_key(txn, group_by)].append(txn.amount)
+
+    groups: list[dict[str, Any]] = [
+        {"group": key, "value": round(_reduce(amounts, agg), 2), "count": len(amounts)}
+        for key, amounts in grouped.items()
+    ]
+    groups.sort(key=lambda g: g["value"], reverse=True)
+    if top is not None:
+        groups = groups[: max(top, 0)]
+    return {"matched": matched, "group_by": group_by, "agg": agg, "groups": groups}

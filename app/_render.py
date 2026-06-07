@@ -261,7 +261,7 @@ def render_trace(records: list[ToolCallRecord], usage: dict[str, int]) -> None:
             "tool": record.tool,
             "args": record.args_summary,
             "latency_ms": round(record.latency_ms, 1),
-            "rows": record.row_count,
+            "rows": str(record.row_count) if record.row_count is not None else "—",
             "ok": record.ok,
             "error": record.error or "",
         }

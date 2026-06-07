@@ -8,6 +8,7 @@ import pytest
 
 from finance_agent.aggregations import (
     income_in_month,
+    query_transactions,
     recurring_expenses,
     spend_by_category,
     spend_on_category,
@@ -128,3 +129,60 @@ def test_recurring_expenses(txns: list[Transaction]) -> None:
     assert vivo["avg_amount"] == 129.9
     assert vivo["total_amount"] == 389.7
     assert vivo["last_date"] == "2026-05-22"
+
+
+def test_query_by_category_sum(txns: list[Transaction]) -> None:
+    # Mirrors spend_by_category over OUTFLOW, but via the general aggregator.
+    result = query_transactions(txns, type="OUTFLOW", group_by="category", agg="sum")
+    assert result["matched"] == 9
+    assert result["groups"] == [
+        {"group": "Shopping", "value": 700.0, "count": 1},
+        {"group": "Bills & Utilities", "value": 389.7, "count": 3},
+        {"group": "Food & Groceries", "value": 290.0, "count": 4},
+        {"group": "Transport", "value": 30.27, "count": 1},
+    ]
+
+
+def test_query_count_by_type(txns: list[Transaction]) -> None:
+    result = query_transactions(txns, group_by="type", agg="count")
+    assert result["matched"] == 11
+    assert result["groups"] == [
+        {"group": "OUTFLOW", "value": 9.0, "count": 9},
+        {"group": "INFLOW", "value": 2.0, "count": 2},
+    ]
+
+
+def test_query_by_month_sum(txns: list[Transaction]) -> None:
+    result = query_transactions(txns, type="OUTFLOW", group_by="month", agg="sum")
+    assert result["groups"] == [
+        {"group": "2026-05", "value": 1060.17, "count": 5},
+        {"group": "2026-03", "value": 179.9, "count": 2},
+        {"group": "2026-04", "value": 169.9, "count": 2},
+    ]
+
+
+def test_query_none_sum_inflow(txns: list[Transaction]) -> None:
+    result = query_transactions(txns, type="INFLOW", group_by="none", agg="sum")
+    assert result["matched"] == 2
+    assert result["groups"] == [{"group": "all", "value": 16862.42, "count": 2}]
+
+
+def test_query_median_filtered(txns: list[Transaction]) -> None:
+    # Food amounts [120, 80, 40, 50] -> sorted [40, 50, 80, 120] -> median 65.0.
+    # Category match is case-insensitive.
+    result = query_transactions(
+        txns, type="OUTFLOW", category="food & groceries", group_by="category", agg="median"
+    )
+    assert result["groups"] == [{"group": "Food & Groceries", "value": 65.0, "count": 4}]
+
+
+def test_query_amount_filter_and_top(txns: list[Transaction]) -> None:
+    # Outflows >= 100: f1 (Food), b1/b2/b3 (Bills), s1 (Shopping) -> 5 rows; top 2 buckets.
+    result = query_transactions(
+        txns, type="OUTFLOW", amount_gte=100, group_by="category", agg="count", top=2
+    )
+    assert result["matched"] == 5
+    assert result["groups"] == [
+        {"group": "Bills & Utilities", "value": 3.0, "count": 3},
+        {"group": "Food & Groceries", "value": 1.0, "count": 1},
+    ]

@@ -18,14 +18,14 @@ transient tool failure degrades gracefully rather than aborting the run.
 from __future__ import annotations
 
 import time
-from datetime import date
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import RunContext
 
 from finance_agent import aggregations
 from finance_agent.deps import Deps
-from finance_agent.models import Account, Transaction
+from finance_agent.models import Account, Transaction, TransactionType
 from finance_agent.observability import ToolCallRecord, summarize_args
 
 if TYPE_CHECKING:
@@ -39,12 +39,27 @@ MAX_TX_ROWS = 50
 MAX_RECURRING = 10
 
 
+# Keys under which our tools nest their row list inside a dict result (the bare
+# "results" envelope plus the domain-specific keys the retrieval/aggregation tools
+# actually use), checked in order.
+_ROW_KEYS = ("results", "transactions", "top", "transaction_ids", "groups", "items", "rows")
+
+
 def _row_count(value: Any) -> int | None:
-    """Best-effort row count for the trace (list length, else ``None``)."""
+    """Best-effort row count for the trace.
+
+    Counts a bare list result, or the row list nested under a known key (e.g.
+    ``transactions`` / ``top`` / ``transaction_ids``). Returns ``None`` for scalar or
+    figure-style results (``total_balance``, ``spend_on_category``, ``spend_by_category``)
+    that have no natural row count -- the trace renders those as "-".
+    """
     if isinstance(value, list):
         return len(value)
-    if isinstance(value, dict) and isinstance(value.get("results"), list):
-        return len(value["results"])
+    if isinstance(value, dict):
+        for key in _ROW_KEYS:
+            inner = value.get(key)
+            if isinstance(inner, list):
+                return len(inner)
     return None
 
 
@@ -314,6 +329,74 @@ def register_tools(agent: Agent[Deps, Any]) -> None:
             return {"recurring_count": len(ranked), "top": ranked[:MAX_RECURRING]}
 
         return await _record(ctx, "biggest_recurring_expense", {}, _run)
+
+    @agent.tool
+    async def query_transactions(
+        ctx: RunContext[Deps],
+        group_by: aggregations.GroupBy = "none",
+        agg: aggregations.Agg = "sum",
+        type: TransactionType | None = None,
+        category: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        last_n_days: int | None = None,
+        amount_gte: float | None = None,
+        amount_lte: float | None = None,
+        description_contains: str | None = None,
+        top: int | None = None,
+    ) -> dict[str, Any] | dict[str, str]:
+        """General-purpose transaction analytics: filter -> group -> aggregate.
+
+        The flexible fallback for analyses the specific tools don't cover. Filter by
+        ``type`` (INFLOW/OUTFLOW), ``category`` (case-insensitive), a date window
+        (``since`` / ``until`` as YYYY-MM-DD, or ``last_n_days`` ending today),
+        ``amount_gte`` / ``amount_lte``, and ``description_contains``. Then ``group_by``
+        one of none/category/subcategory/type/merchant/month/weekday/day/week/year and
+        ``agg`` one of sum/count/avg/min/max/median over ``amount`` (``count`` counts
+        rows). Buckets return sorted by value descending, optionally capped to ``top``.
+
+        Returns ``{matched, group_by, agg, groups: [{group, value, count}]}``. Prefer
+        the specific tools (total_balance, spend_by_category, income_in_month, ...) for
+        what they already answer; reach for this for the long tail -- e.g. average
+        spend per weekday, transaction count per merchant, or a month-by-month trend.
+        """
+        args = {
+            "group_by": group_by,
+            "agg": agg,
+            "type": type,
+            "category": category,
+            "since": since,
+            "until": until,
+            "last_n_days": last_n_days,
+            "amount_gte": amount_gte,
+            "amount_lte": amount_lte,
+            "description_contains": description_contains,
+            "top": top,
+        }
+
+        async def _run() -> dict[str, Any]:
+            txns = await _cached_txns(ctx)
+            since_d = _parse_date(since)
+            until_d = _parse_date(until)
+            if last_n_days is not None:
+                end = _today(ctx)
+                since_d = end - timedelta(days=last_n_days - 1)
+                until_d = until_d or end
+            return aggregations.query_transactions(
+                txns,
+                type=type,
+                category=category,
+                since=since_d,
+                until=until_d,
+                amount_gte=amount_gte,
+                amount_lte=amount_lte,
+                description_contains=description_contains,
+                group_by=group_by,
+                agg=agg,
+                top=top,
+            )
+
+        return await _record(ctx, "query_transactions", args, _run)
 
 
 def _today(ctx: RunContext[Deps]) -> date:

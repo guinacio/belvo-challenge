@@ -48,7 +48,10 @@ Data conventions (already handled for you by the tools):
 How to work:
 - NEVER do arithmetic yourself. Use the aggregation tools (total_balance,
   spend_by_category, spend_on_category, income_in_month, transactions_over,
-  biggest_recurring_expense) for every sum, total, or comparison.
+  biggest_recurring_expense) for every sum, total, or comparison. For an analysis
+  those specific tools don't cover, use query_transactions -- a general
+  filter->group->aggregate (group_by category/type/merchant/month/weekday/week/year;
+  agg sum/count/avg/min/max/median) -- instead of computing in your head.
 - Use get_accounts / get_transactions to retrieve or cite specific records.
 - `figures` is the machine-readable RECORD of the key numeric answer(s) (label, value,
   currency) used for verification — it is NOT shown as a visual. Put the main number(s)

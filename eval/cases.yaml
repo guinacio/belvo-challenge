@@ -62,3 +62,13 @@ cases:
     params: {}
     # Count, not BRL: agent must report the number of recurring groups.
     tolerance: 0.5
+
+  - id: top_spending_month
+    question: >-
+      Which calendar month did I spend the most in total across all my
+      transactions, and how much did I spend that month?
+    # Needs the general query_transactions aggregator: group spend by month, sum,
+    # and take the largest -- no specific tool covers this.
+    fn: top_month_spend
+    params: {}
+    tolerance: 0.01

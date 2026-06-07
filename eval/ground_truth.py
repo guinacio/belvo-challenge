@@ -138,6 +138,27 @@ def recurring_count(ds: Dataset) -> GroundTruth:
     )
 
 
+def top_month_spend(ds: Dataset) -> GroundTruth:
+    """Highest single calendar-month total OUTFLOW (spend grouped by month).
+
+    Exercises the general ``query_transactions`` aggregator (``group_by="month"``,
+    ``agg="sum"``) that the specific tools don't cover; the primary figure is the
+    top month's total spend.
+    """
+    result = aggregations.query_transactions(
+        ds.transactions, type="OUTFLOW", group_by="month", agg="sum"
+    )
+    groups = result["groups"]
+    if not groups:
+        return GroundTruth(value=0.0, unit="BRL", note="no outflow transactions")
+    top = groups[0]  # sorted by value descending
+    return GroundTruth(
+        value=float(top["value"]),
+        unit="BRL",
+        note=f"highest-spend month {top['group']} = {top['value']} over {top['count']} txns",
+    )
+
+
 #: Signature shared by every ground-truth function: ``(dataset, **params) -> GroundTruth``.
 GroundTruthFn = Callable[..., GroundTruth]
 
@@ -149,4 +170,5 @@ GROUND_TRUTH_FNS: dict[str, GroundTruthFn] = {
     "largest_transaction_over": largest_transaction_over,
     "biggest_recurring_avg": biggest_recurring_avg,
     "recurring_count": recurring_count,
+    "top_month_spend": top_month_spend,
 }
