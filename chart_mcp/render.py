@@ -16,6 +16,7 @@ The spec is renderer-agnostic, so callers can branch on the return type:
 from __future__ import annotations
 
 import importlib.util
+from functools import lru_cache
 from typing import Any, cast
 
 import altair as alt
@@ -32,6 +33,65 @@ from finance_agent.models import (
 
 PREFAB_AVAILABLE: bool = importlib.util.find_spec("prefab_ui") is not None
 """True when ``prefab_ui`` can be imported (preferred renderer)."""
+
+BELVO_CHART_COLORS: list[str] = [
+    "#0663F9",  # blue (chart-1 / primary)
+    "#D4FB50",  # lime accent (chart-2)
+    "#FF6B4A",  # coral (chart-3)
+    "#1E9E6A",  # green (chart-4)
+    "#8B5CF6",  # violet (chart-5)
+    "#F5B027",  # amber (chart-6)
+]
+"""Belvo categorical chart palette, in slice/series order."""
+
+BELVO_SEMANTIC: dict[str, str] = {
+    "primary": "#0663F9",
+    "accent": "#D4FB50",
+    "positive": "#1E9E6A",
+    "negative": "#DC4640",
+    "warning": "#E8920C",
+    "info": "#0663F9",
+}
+"""Belvo brand + semantic colors mapped onto Prefab/shadcn theme variables."""
+
+BELVO_SURFACE: str = "#FBFAF4"
+"""Warm off-white canvas behind every visualization (matches the app background).
+
+Prefab/shadcn paint the app canvas with ``background-color: var(--background)``; the
+renderer's default is white. Overriding ``--background`` in the theme tints every
+embedded viz so it blends with the page instead of showing as a white box. Cards keep
+their own ``--card`` (white), so they still stand out against this surface."""
+
+
+# CSS-variable overrides handed to Prefab's native Theme. Prefab is shadcn-based:
+# chart slices read --chart-1..N and components read --primary/--accent/--success/
+# --warning/--destructive/--info, so this rebrands pies, badges, progress and alerts.
+_THEME_CSS: str = (
+    "".join(f"--chart-{i}: {color};" for i, color in enumerate(BELVO_CHART_COLORS, start=1))
+    + f"--primary: {BELVO_SEMANTIC['primary']};"
+    + f"--ring: {BELVO_SEMANTIC['primary']};"
+    + f"--accent: {BELVO_SEMANTIC['accent']};"
+    + f"--success: {BELVO_SEMANTIC['positive']};"
+    + f"--destructive: {BELVO_SEMANTIC['negative']};"
+    + f"--warning: {BELVO_SEMANTIC['warning']};"
+    + f"--info: {BELVO_SEMANTIC['info']};"
+    + f"--background: {BELVO_SURFACE};"
+    + "--border: #E4E1D8;"
+    + "--radius: 12px;"
+)
+
+
+@lru_cache(maxsize=1)
+def _belvo_theme() -> Any:
+    """Return the Belvo Prefab ``Theme`` (built once).
+
+    Uses Prefab's native theming (:class:`prefab_ui.themes.Theme`): ``light_css`` sets
+    the brand + chart CSS variables and ``font`` / ``font_mono`` import the Belvo
+    typefaces, so every ``PrefabApp`` rendered with this theme is Belvo-branded.
+    """
+    from prefab_ui.themes import Theme
+
+    return Theme(font="Geist", font_mono="Geist Mono", light_css=_THEME_CSS)
 
 
 def _melt(spec: ChartSpec, series: list[str]) -> tuple[list[dict[str, Any]], str, str]:
@@ -53,6 +113,7 @@ def to_altair(spec: ChartSpec) -> alt.Chart:
     Supports ``bar``, ``line`` and ``pie`` kinds. Multi-series bar/line specs are
     reshaped to long form and colour-encoded by series.
     """
+    scale = alt.Scale(range=BELVO_CHART_COLORS)
     if spec.kind == "pie":
         value_key = spec.value_key or "value"
         name_key = spec.name_key or "name"
@@ -61,7 +122,7 @@ def to_altair(spec: ChartSpec) -> alt.Chart:
             .mark_arc()
             .encode(
                 theta=alt.Theta(field=value_key, type="quantitative"),
-                color=alt.Color(field=name_key, type="nominal"),
+                color=alt.Color(field=name_key, type="nominal", scale=scale),
                 tooltip=[
                     alt.Tooltip(field=name_key, type="nominal"),
                     alt.Tooltip(field=value_key, type="quantitative"),
@@ -78,7 +139,7 @@ def to_altair(spec: ChartSpec) -> alt.Chart:
     chart: alt.Chart = mark.encode(
         x=alt.X(field=x_key, type="nominal"),
         y=alt.Y(field=value_field, type="quantitative"),
-        color=alt.Color(field=series_field, type="nominal"),
+        color=alt.Color(field=series_field, type="nominal", scale=scale),
         tooltip=[
             alt.Tooltip(field=x_key, type="nominal"),
             alt.Tooltip(field=series_field, type="nominal"),
@@ -98,22 +159,34 @@ def _build_chart_component(spec: ChartSpec) -> None:
     """
     from prefab_ui.components.charts import BarChart, ChartSeries, LineChart, PieChart
 
+    # Explicit canvas height keeps the rendered size deterministic (independent of
+    # the theme / font) so the embedding iframe can be sized to fit without clipping.
+    chart_height = 300
     if spec.kind == "pie":
         PieChart(
             data=spec.data,
             dataKey=spec.value_key or "value",
             nameKey=spec.name_key or "name",
             innerRadius=int(spec.inner_radius) if spec.inner_radius is not None else 0,
+            height=chart_height,
             showLegend=True,
             showTooltip=True,
         )
         return
-    chart_series = [ChartSeries(dataKey=key, label=key) for key in spec.series or []]
+    chart_series = [
+        ChartSeries(
+            dataKey=key,
+            label=key,
+            color=BELVO_CHART_COLORS[index % len(BELVO_CHART_COLORS)],
+        )
+        for index, key in enumerate(spec.series or [])
+    ]
     if spec.kind == "bar":
         BarChart(
             data=spec.data,
             series=chart_series,
             xAxis=spec.x_key,
+            height=chart_height,
             showLegend=True,
             showTooltip=True,
             showGrid=True,
@@ -123,6 +196,7 @@ def _build_chart_component(spec: ChartSpec) -> None:
             data=spec.data,
             series=chart_series,
             xAxis=spec.x_key,
+            height=chart_height,
             showLegend=True,
             showTooltip=True,
             showGrid=True,
@@ -189,10 +263,17 @@ def _build_table_component(table: TableSpec) -> None:
                         variant=value.get("variant") or "default",
                     )
                 elif kind == "sparkline" and isinstance(value, dict):
+                    variant = value.get("variant") or "default"
+                    # Default sparklines get the Belvo cat-1 line color; semantic
+                    # variants (success/warning/...) keep their meaning-driven hue.
+                    indicator = (
+                        f"stroke-[{BELVO_CHART_COLORS[0]}]" if variant == "default" else None
+                    )
                     render_row[key] = Sparkline(
                         data=[float(point) for point in value["data"]],
-                        variant=value.get("variant") or "default",
+                        variant=variant,
                         fill=bool(value.get("fill", False)),
+                        indicatorClass=indicator,
                         css_class="w-24",
                     )
                 else:
@@ -263,7 +344,7 @@ def _to_prefab_html(spec: ChartSpec) -> str:
     """Build a standalone Prefab app from a chart ``spec`` and return self-contained HTML."""
     from prefab_ui.app import PrefabApp
 
-    with PrefabApp(title=spec.title, css_class="p-4") as app:
+    with PrefabApp(title=spec.title, css_class="p-4", theme=_belvo_theme()) as app:
         _build_chart_component(spec)
     return app.html()
 
@@ -290,7 +371,10 @@ def render_cards_spec(cards: list[CardSpec]) -> str | None:
     from prefab_ui.app import PrefabApp
     from prefab_ui.components import Card, CardContent, Grid
 
-    with PrefabApp(css_class="p-4") as app, Grid(min_column_width="14rem", gap=4):
+    with (
+        PrefabApp(css_class="p-4", theme=_belvo_theme()) as app,
+        Grid(min_column_width="14rem", gap=4),
+    ):
         for card in cards:
             with Card(), CardContent(css_class="p-6"):
                 _build_metric_component(card)
@@ -308,7 +392,7 @@ def render_table_spec(table: TableSpec) -> str | None:
     from prefab_ui.app import PrefabApp
     from prefab_ui.components import Card, CardContent, CardHeader, CardTitle
 
-    with PrefabApp(css_class="py-2 px-1") as app, Card():
+    with PrefabApp(css_class="py-2 px-1", theme=_belvo_theme()) as app, Card():
         if table.title:
             with CardHeader():
                 CardTitle(table.title)
@@ -344,7 +428,7 @@ def render_dashboard_spec(dashboard: DashboardSpec) -> str | None:
         Separator,
     )
 
-    with PrefabApp(css_class="py-2 px-1") as app:
+    with PrefabApp(css_class="py-2 px-1", theme=_belvo_theme()) as app:
         if dashboard.title:
             Heading(dashboard.title, level=3, css_class="mb-4")
         with Grid(columns=dashboard.columns, gap=4, row_height="auto"):

@@ -1,0 +1,49 @@
+# Belvo brand theme — clean light UI (blue primary, lime accent, warm surfaces).
+# Streamlit 1.58 native theming; the host-side CSS in app/_theme.py layers a few
+# brand touches that config.toml cannot express (chat bubbles, badges, tabs).
+
+[theme]
+base = "light"
+primaryColor = "#0663F9"               # Belvo blue — buttons, links, active tab
+backgroundColor = "#FFFFFF"            # paper — main content
+secondaryBackgroundColor = "#F6F4EC"   # cream — sidebar, widgets, cards
+textColor = "#0B0B0C"                  # ink
+linkColor = "#0663F9"
+borderColor = "#E4E1D8"                # warm line
+codeBackgroundColor = "#FBFAF4"        # bone
+codeTextColor = "#0B0B0C"
+showWidgetBorder = true
+showSidebarBorder = true
+baseRadius = "12px"                    # Belvo md radius
+buttonRadius = "999px"                 # pill buttons
+linkUnderline = false
+
+# Fonts — Geist body, Figtree headings, Geist Mono code (Google Fonts).
+font = "'Geist':https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&display=swap"
+headingFont = "'Figtree':https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap"
+codeFont = "'Geist Mono':https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&display=swap"
+codeFontSize = "0.875rem"
+baseFontSize = 15
+headingFontWeights = [700, 700, 700, 600, 600, 600]
+
+# Semantic palette — badges, colored text, alerts.
+blueColor = "#0663F9"
+greenColor = "#1E9E6A"
+redColor = "#DC4640"
+orangeColor = "#E8920C"
+yellowColor = "#E8920C"
+violetColor = "#8B5CF6"
+grayColor = "#62666E"
+
+# Chart categorical palette (Altair / Vega-Lite / Plotly), in Belvo order.
+chartCategoricalColors = ["#0663F9", "#D4FB50", "#FF6B4A", "#1E9E6A", "#8B5CF6", "#F5B027"]
+
+dataframeBorderColor = "#E4E1D8"
+dataframeHeaderBackgroundColor = "#F6F4EC"
+
+[theme.sidebar]
+backgroundColor = "#FBFAF4"            # bone — slightly distinct from cream widgets
+secondaryBackgroundColor = "#F0EEE6"   # cloud
+textColor = "#0B0B0C"
+borderColor = "#E4E1D8"
+primaryColor = "#0663F9"

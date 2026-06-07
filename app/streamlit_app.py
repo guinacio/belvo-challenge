@@ -55,6 +55,7 @@ from app._runtime import (  # noqa: E402
     url_reachable,
 )
 from app._skills_ui import render_skills_tab  # noqa: E402
+from app._theme import inject_theme  # noqa: E402
 
 from finance_agent.config import get_settings  # noqa: E402
 
@@ -229,7 +230,7 @@ def _settings_dialog(settings: Settings) -> None:
 
 def _render_sidebar(settings: Settings, *, charts_requested: bool) -> None:
     """Render the slim sidebar: title, new-conversation, MCP badges, Settings."""
-    st.sidebar.title(":material/savings: Finance Agent")
+    st.sidebar.title("Finance Agent")
 
     st.sidebar.button(
         "New conversation",
@@ -580,6 +581,7 @@ def _truncate(text: str, limit: int) -> str:
 
 def main() -> None:
     """Wire settings, the API-key bridge, the sidebar dialog, and the tabbed area."""
+    inject_theme()
     base_settings = get_settings()
     _init_state(base_settings)
 

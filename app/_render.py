@@ -50,7 +50,8 @@ def render_chart(spec: ChartSpec) -> None:
         return
 
     if isinstance(rendered, str):
-        st.iframe(rendered, height=357)
+        # 300px chart canvas + title/legend/padding chrome.
+        st.iframe(rendered, height=420)
     else:
         st.altair_chart(rendered, width="stretch")
 
@@ -90,13 +91,16 @@ def render_dashboard(dashboard: DashboardSpec) -> None:
         return
 
     if html is not None:
-        grid_rows = math.ceil(len(dashboard.elements) / max(dashboard.columns, 1))
+        n_cols = max(dashboard.columns, 1)
+        grid_rows = math.ceil(len(dashboard.elements) / n_cols)
         # Tables are the tall element; size for the largest one so it doesn't scroll.
         table_rows = max(
             (len(e.table.rows) for e in dashboard.elements if e.table is not None),
             default=0,
         )
-        height = min(grid_rows * 255 + table_rows * 39, 1360)
+        # Chart elements (300px canvas + chrome) are taller than card/text/alert rows.
+        chart_rows = math.ceil(sum(1 for e in dashboard.elements if e.chart is not None) / n_cols)
+        height = min(grid_rows * 255 + chart_rows * 150 + table_rows * 39, 1600)
         st.iframe(html, height=height)
         return
 
