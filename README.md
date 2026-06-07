@@ -30,7 +30,7 @@ uv sync
 copy .env.example .env      # then edit .env: ANTHROPIC_API_KEY=sk-ant-...
 
 # 4. Verify the agent works on representative questions (live eval)
-uv run python -m eval.run_eval        # -> 6/6 PASS, writes eval/results.md
+uv run python -m eval.run_eval        # -> 7/7 PASS, writes eval/results.md
 
 # 5. Run the app
 uv run streamlit run app/streamlit_app.py
@@ -61,7 +61,7 @@ AnswerResult {
 }
 ```
 
-Representative questions it handles (these are the eval set, all passing):
+Representative questions it handles (the live-eval set, all passing):
 
 | Question | How |
 |---|---|
@@ -71,6 +71,7 @@ Representative questions it handles (these are the eval set, all passing):
 | Largest transaction over R$500 in the last 90 days | `transactions_over` |
 | My biggest recurring expense | `biggest_recurring_expense` |
 | How many recurring expenses do I have | `biggest_recurring_expense` (count) |
+| Which month did I spend the most, and how much | `query_transactions` (group by month, sum) |
 
 ---
 
@@ -90,7 +91,7 @@ Pydantic AI Agent ── output_type = AnswerResult (validated)
 | Module | Responsibility |
 |---|---|
 | `finance_agent/data_access.py` | Safe layer over the Belvo MCP — **absorbs the two MCP foot-guns** (below) and returns typed models |
-| `finance_agent/aggregations.py` | Pure, deterministic math (balances, spend-by-category, recurring detection) |
+| `finance_agent/aggregations.py` | Pure, deterministic math (balances, spend-by-category, recurring detection, a general filter→group→aggregate query) |
 | `finance_agent/tools.py` | Agent tools: thin compact retrieval + the deterministic aggregations + trace/error wrapping |
 | `finance_agent/agent.py` | Agent wiring: model, structured output, DI, instructions, run/stream helpers |
 | `finance_agent/skills/` | Agent-Skills store (progressive disclosure) + bundled skills |
@@ -115,7 +116,11 @@ data to fetch and *how to explain* it, but it **never does arithmetic**. Every s
 comparison runs through deterministic Python in `aggregations.py`, exposed as tools. LLMs are
 unreliable at adding hundreds of rows; deterministic compute is correct, cheap, and — crucially —
 **verifiable** (which is exactly why the eval can assert on exact numbers). This is the
-"agent vs workflow" line: orchestration is agentic, computation is a workflow.
+"agent vs workflow" line: orchestration is agentic, computation is a workflow. For the long tail
+the specific aggregations don't cover, one general `query_transactions` tool (a typed
+filter→group→aggregate) keeps that boundary intact — it extends coverage *without* resorting to
+model-authored code execution (e.g. MCP "code mode"), which would trade away exactly this
+verifiability.
 
 **Thin, controlled data access instead of exposing raw MCP tools.** Rather than handing the raw
 Belvo MCP tools to the model, all data flows through `DataAccess`. This lets us absorb the MCP's
@@ -151,18 +156,20 @@ surfaced in the UI's trace panel; optional Logfire.
 
 ## Eval / verification
 
-`uv run python -m eval.run_eval` runs the agent on the 6 representative questions and compares its
+`uv run python -m eval.run_eval` runs the agent on the 7 representative questions and compares its
 structured figure to **ground truth computed directly from the live dataset** (`eval/ground_truth.py`),
 within tolerance. Time-relative windows are anchored to a fixed "today" (the dataset's latest
 transaction date, `2026-05-22`) and the agent is given the same anchor, so results are deterministic.
 
-**Result: 6/6 pass.** Reaching 6/6 required two *real* fixes (not eval-fudging): giving the agent a
-deterministic notion of "today", and exposing the recurring-group **count** so it could answer the
-"how many" question. Report is written to `eval/results.md`.
+**Result: 7/7 pass.** Reaching the first 6 took two *real* fixes (not eval-fudging): giving the agent
+a deterministic notion of "today", and exposing the recurring-group **count** so it could answer the
+"how many" question. The 7th — highest-spending **month** — exercises the general `query_transactions`
+aggregator, and the agent nails it (April 2026, R$ 12,239.41). Report is written to `eval/results.md`.
 
 `uv run pytest` adds smoke/integration tests: live data-layer tests proving the T-1/O-1 handling
 (350 transactions, owner normalized, 3 accounts), exact-number aggregation tests, skill validation
-roundtrips, and chart-spec tests. **37 tests pass**; `ruff` and `mypy --strict` are clean.
+roundtrips, and chart-spec tests. **64 tests pass**; `ruff` and `mypy --strict` are clean — a single
+`uv run mypy src chart_mcp app eval tests` type-checks the whole tree (src, app, chart MCP, eval, tests).
 
 ---
 
@@ -174,21 +181,37 @@ roundtrips, and chart-spec tests. **37 tests pass**; `ruff` and `mypy --strict` 
   (instructions the agent re-executes), not compiled deterministic pipelines. Simpler and robust;
   the deterministic-workflow variant is noted as a future step.
 - **Charts via a standalone MCP server.** More moving parts than a local function, but it matches
-  the "MCP server for building graphs" intent, shows MCP authoring, and runs as its **own Docker
+  the "MCP server for building viz" intent, shows MCP authoring, and runs as its **own Docker
   service** symmetric with the Belvo MCP (own `/health` + container healthcheck). The app probes it
   and disables charts (with a warning) if it's unreachable — numeric answers still work.
 - **Per-turn data-layer connection.** Simpler lifecycle than a long-lived pool; the session
   transaction cache avoids refetching within a turn.
+- **Extended thinking left off (rich schema over chain-of-thought).** Turning on Anthropic
+  "thinking" makes Pydantic AI auto-select strict `NativeOutput`, which our setup can't satisfy two
+  ways: (1) the *combined* grammar of all the tool schemas + the rich `AnswerResult` exceeds
+  Anthropic's strict-mode limit (`400: compiled grammar is too large`), and (2) strict mode forbids
+  free-form `dict` fields (it sets `additionalProperties: false`, forcing `{}`) — yet our viz specs
+  deliberately carry dict payloads (chart `data` rows, table `rows`). Enabling thinking would mean
+  flattening every dict into typed key/value lists (or `TypedDict`/`dataclass` pairs) and trimming the
+  tool surface — sacrificing the expressive, model-friendly visualization schema. We kept the richer
+  schema + tool-calling (the model still reasons *across* tool calls) at `temperature=0.0` for
+  reproducible answers; thinking would add latency/cost for little gain on these grounded,
+  tool-driven questions. (Re-enabling it later is a schema-adaptation task, not a rewrite.)
+
+## Scope & breadth
+
+The brief stresses *quality over breadth* — but it also invites a "plus", naming **streaming** and
+**charts** specifically. So I did the **core slice well** (typed tools, deterministic aggregations,
+structured output, a real eval) and added the encouraged extras **core-first, with graceful
+degradation**: each layer — live streaming, the chart MCP, the skills layer, dashboards/theming — is
+independent and degrades cleanly when disabled or unreachable (charts off ⇒ numeric answers still
+work; no skill store ⇒ the agent runs without it). Breadth never sits on the core's critical path.
 
 ## What I consciously cut (and why)
 
-- **Prefect/workflow-DAG orchestration** — "graphs" turned out to mean *charts*; real orchestration
-  was unnecessary scope.
 - **Auth / multi-user / deployment / CI** — out of scope per the brief (single synthetic user).
-- **Streaming structured output token-by-token** — answer text streams; the structured object is
-  finalized at the end (correctness over flashiness).
-- **Exhaustive edge cases** beyond the representative eval set, and a compiled "replayable skill"
-  format. Both are natural next steps, not needed to demonstrate the slice.
+- **Streaming structured output token-by-token** — answer text streams; the structured object is finalized at the end (correctness over flashiness).
+- **Exhaustive edge cases** beyond the representative eval set, and a compiled "replayable skill" format. Both are natural next steps, not needed to demonstrate the slice.
 
 ---
 
