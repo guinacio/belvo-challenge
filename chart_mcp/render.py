@@ -256,11 +256,13 @@ def _build_table_component(table: TableSpec) -> None:
                     render_row[key] = Badge(
                         label=str(value["label"]),
                         variant=value.get("variant", "default"),
+                        defer=True,
                     )
                 elif kind == "progress" and isinstance(value, dict):
                     render_row[key] = Progress(
                         value=float(value["value"]),
                         variant=value.get("variant") or "default",
+                        defer=True,
                     )
                 elif kind == "sparkline" and isinstance(value, dict):
                     variant = value.get("variant") or "default"
@@ -275,6 +277,7 @@ def _build_table_component(table: TableSpec) -> None:
                         fill=bool(value.get("fill", False)),
                         indicatorClass=indicator,
                         css_class="w-24",
+                        defer=True,
                     )
                 else:
                     render_row[key] = str(value)
